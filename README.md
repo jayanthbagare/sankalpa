@@ -2,6 +2,8 @@
 
 All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and debug logs live in this single folder (`~/Projects/sankalpa`), with symlinks wired into the standard XDG / Omarchy / Hyprland / systemd locations so edits here take effect immediately.
 
+> **Windows:** see [`windows/README.md`](windows/README.md) (ported, not yet run on a Windows machine).
+
 ## Directory Layout
 
 | Path | Symlinked From | Purpose |

@@ -30,18 +30,38 @@ import time
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plat  # noqa: E402
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 FREEFALL_BIN = str(Path.home() / ".local" / "bin" / "freefall")
 # The Sankalpa fork of Freefall's Linux client (branch sankalpa-drive): drive
 # mode with Hyprland's virtual pointer and keyboard, and user takeover.
-FORK_CLIENT = PROJECT_DIR / "freefall" / "clients" / "target" / "release" / "freefall-linux"
+FORK_CLIENT = (
+    PROJECT_DIR
+    / "freefall"
+    / "clients"
+    / "target"
+    / "release"
+    / ("freefall-windows.exe" if plat.IS_WINDOWS else "freefall-linux")
+)
 # The fork's brain (Freefall 0.3 plus Sankalpa's fixes), installed from
 # freefall/ into its own virtualenv: uv pip install --python freefall/.venv/bin/python -e freefall
-FORK_BRAIN_PYTHON = PROJECT_DIR / "freefall" / ".venv" / "bin" / "python"
+FORK_BRAIN_PYTHON = plat.venv_python(PROJECT_DIR / "freefall" / ".venv")
 # Drive tasks take several model turns; the client's default is 30 seconds.
 DRIVE_SECONDS = "180"
 GUIDE_SECONDS = "75"
 # What the model has to know about this desktop to act on it.
+WINDOWS_DRIVE_HINT = (
+    "\n\n(About this computer: Windows. "
+    'To open an app, a folder or a web page, write open "Name" (open "Notepad", open "Downloads", '
+    'open "https://example.com"); it needs no keys. If open reports open_not_found, press the win key, type the '
+    "name and press Return. "
+    'A web page: open "https://..." puts it in a new tab of the browser, which is all that "open X in a tab" needs; '
+    "do not type addresses yourself. "
+    "Keys and typed text go to the focused window, and that is often NOT the window you mean: before any key or text, "
+    "click once inside the window it is for (a click focuses the window).{focus})"
+)
 DRIVE_HINT = (
     "\n\n(About this computer: Linux with the Hyprland window manager, Omarchy. "
     'To open an app, a home folder or a web page, write open "Name" (open "Firefox", open "Downloads", '
@@ -57,6 +77,9 @@ DRIVE_HINT = (
 
 def focus_note() -> str:
     """Which window has the keyboard as the run starts, for the model."""
+    if plat.IS_WINDOWS:
+        title = plat.foreground_window().replace('"', "")[:60]
+        return f' Right now the keyboard is in the window titled "{title}".' if title else ""
     try:
         out = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=2).stdout
         w = json.loads(out)
@@ -104,6 +127,8 @@ def port_open(host: str, port: int) -> bool:
 
 
 def sentinel_path() -> Path:
+    if plat.IS_WINDOWS:  # Windows asks nothing before sharing: the file is unused
+        return Path(os.environ.get("TEMP", ".")) / "freefall-autoshare"
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return Path(runtime) / "freefall-autoshare"
 
@@ -124,7 +149,7 @@ def load_toast_settings() -> tuple[bool, str, float, float]:
 
 def show_toast(answer: str) -> bool:
     text = answer.strip()
-    if not text or not TOAST_BIN.is_file():
+    if not text or not (plat.IS_WINDOWS or TOAST_BIN.is_file()):
         return False
     enabled, title, duration, opacity = load_toast_settings()
     if not enabled:
@@ -132,7 +157,7 @@ def show_toast(answer: str) -> bool:
     try:
         subprocess.Popen(
             [
-                str(TOAST_BIN),
+                *(plat.win_script("toast.py") if plat.IS_WINDOWS else [str(TOAST_BIN)]),
                 "--title",
                 title,
                 "--duration",
@@ -143,7 +168,7 @@ def show_toast(answer: str) -> bool:
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            **plat.detached(),
         )
         return True
     except Exception as exc:
@@ -172,17 +197,23 @@ def client_command(mode: str, argv: list[str], brain_url: str) -> list[str]:
     mode. The fork asks before the first frame unless told --yes; the user
     asked for this run, so it is."""
     # Guide draws on screen, and only the fork has the overlay hook.
-    wants_fork = mode in ("drive", "guide") or os.environ.get("SANKALPA_CLIENT") == "fork"
+    # On Windows the fork's client is the only one Sankalpa uses.
+    wants_fork = plat.IS_WINDOWS or mode in ("drive", "guide") or os.environ.get("SANKALPA_CLIENT") == "fork"
     if not wants_fork or (mode == "guide" and not FORK_CLIENT.is_file()):
         return [FREEFALL_BIN, "client", "--brain", brain_url, *argv]
     if not FORK_CLIENT.is_file():
-        raise FileNotFoundError(
-            f"the drive-mode client is not built: {FORK_CLIENT} "
-            "(cargo build --release --features pipewire -p freefall-linux in freefall/clients)"
+        build = (
+            "cargo build --release -p freefall-windows"
+            if plat.IS_WINDOWS
+            else "cargo build --release --features pipewire -p freefall-linux"
         )
+        raise FileNotFoundError(f"the client is not built: {FORK_CLIENT} ({build} in freefall/clients)")
     args = list(argv)
     extra = ["--yes"]
-    if OVERLAY_BIN.is_file():
+    if plat.IS_WINDOWS:
+        # A script needs its interpreter: the hook takes a JSON list.
+        extra += ["--draw-command", json.dumps(plat.win_script("overlay.py"))]
+    elif OVERLAY_BIN.is_file():
         extra += ["--draw-command", str(OVERLAY_BIN)]
     if mode == "guide" and "--text" in args and args.index("--text") + 1 < len(args):
         i = args.index("--text") + 1
@@ -195,11 +226,14 @@ def client_command(mode: str, argv: list[str], brain_url: str) -> list[str]:
         # one question is answered yes; a send, a delete, a payment or
         # anything it scores as risky still shows the Allow / Deny dialog.
         extra += ["--allow-drive", "--approve-unknown-focus", "--seconds", DRIVE_SECONDS]
-        if CONFIRM_BIN.is_file():
+        if plat.IS_WINDOWS:
+            extra += ["--confirm-command", json.dumps(plat.win_script("confirm.py"))]
+        elif CONFIRM_BIN.is_file():
             extra += ["--confirm-command", str(CONFIRM_BIN)]
         if "--text" in args and args.index("--text") + 1 < len(args):
             i = args.index("--text") + 1
-            args[i] = args[i] + DRIVE_HINT.replace("{focus}", focus_note())
+            hint = WINDOWS_DRIVE_HINT if plat.IS_WINDOWS else DRIVE_HINT
+            args[i] = args[i] + hint.replace("{focus}", focus_note())
     return [str(FORK_CLIENT), "--brain", brain_url, *extra, *args]
 
 
@@ -438,7 +472,10 @@ async def run(argv: list[str]) -> int:
                     pass
 
         loop = asyncio.get_running_loop()
-        for sig, name in ((signal.SIGINT, "interrupted"), (signal.SIGTERM, "terminated"), (signal.SIGHUP, "closed")):
+        for sig_name, name in (("SIGINT", "interrupted"), ("SIGTERM", "terminated"), ("SIGHUP", "closed")):
+            sig = getattr(signal, sig_name, None)
+            if sig is None:
+                continue
             try:
                 loop.add_signal_handler(sig, stop_children, name)
             except NotImplementedError:

@@ -44,17 +44,54 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plat  # noqa: E402
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_DIR / "config" / "listener.toml"
 MODELS_DIR = PROJECT_DIR / "models"
 OVERLAY_BIN = PROJECT_DIR / "bin" / "sankalpa-overlay"
-TRACK_PYTHON = PROJECT_DIR / ".venv-track" / "bin" / "python"
+TRACK_VENV = PROJECT_DIR / ".venv-track"
+TRACK_PYTHON = plat.venv_python(TRACK_VENV)
+# Windows has no Unix sockets in Python: the daemon listens on this loopback port.
+WINDOWS_PORT = 47613
 LOG_PATH = PROJECT_DIR / "state" / "tracker.log"
 
 
 def socket_path() -> Path:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return Path(runtime) / "sankalpa-tracker.sock"
+
+
+def client_socket() -> socket.socket:
+    """Connected to the daemon, or OSError."""
+    if plat.IS_WINDOWS:
+        s = socket.socket(socket.AF_INET)
+        s.connect(("127.0.0.1", WINDOWS_PORT))
+    else:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(str(socket_path()))
+    return s
+
+
+def overlay_command() -> list[str]:
+    return plat.win_script("overlay.py") if plat.IS_WINDOWS else [str(OVERLAY_BIN)]
+
+
+def grab_screen(region: Box):
+    """The screen region as a BGR image (numpy), in the screen's own pixels."""
+    import numpy as np
+
+    x, y, w, h = (int(round(v)) for v in region)
+    if plat.IS_WINDOWS:
+        import mss
+
+        with mss.mss() as sct:
+            shot = sct.grab({"left": x, "top": y, "width": w, "height": h})
+        return np.ascontiguousarray(np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)[:, :, :3])
+    out = subprocess.run(["grim", "-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-"], capture_output=True, timeout=5).stdout
+    width, height, rgb = parse_ppm(out)
+    return np.frombuffer(rgb, dtype=np.uint8).reshape(height, width, 3)[:, :, ::-1]  # the detector wants BGR
 
 
 @dataclass
@@ -372,6 +409,10 @@ def visible_windows(screen: Box) -> list[Box]:
     """The windows on the workspace in view, largest first: searching one at
     a time shows the detector each at a higher resolution than the whole
     screen does."""
+    if plat.IS_WINDOWS:
+        # The screen's four quarters stand in for the windows.
+        x, y, w, h = screen
+        return [(x + i * w / 2, y + j * h / 2, w / 2, h / 2) for j in (0, 1) for i in (0, 1)]
     try:
         run = lambda *a: json.loads(subprocess.run(["hyprctl", *a, "-j"], capture_output=True, text=True, timeout=3).stdout)
         workspace = run("activeworkspace")["id"]
@@ -390,6 +431,18 @@ def visible_windows(screen: Box) -> list[Box]:
 
 
 def focused_monitor() -> tuple[str, Box]:
+    if plat.IS_WINDOWS:
+        import ctypes
+
+        try:  # physical pixels, as mss grabs and the overlay draws
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+        import mss
+
+        with mss.mss() as sct:
+            m = sct.monitors[1]  # the primary monitor
+        return "primary", (float(m["left"]), float(m["top"]), float(m["width"]), float(m["height"]))
     out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3).stdout
     monitors = json.loads(out)
     m = next((m for m in monitors if m.get("focused")), monitors[0])
@@ -479,7 +532,7 @@ class Tracker:
                 if not tracks:
                     return
                 self.overlay = subprocess.Popen(
-                    [str(OVERLAY_BIN)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    overlay_command(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
             try:
                 self.overlay.stdin.write(message)
@@ -489,15 +542,7 @@ class Tracker:
                 self.overlay = None
 
     def grab(self, region: Box):
-        import numpy as np
-
-        x, y, w, h = (int(round(v)) for v in region)
-        out = subprocess.run(
-            ["grim", "-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-"], capture_output=True, timeout=5
-        ).stdout
-        width, height, rgb = parse_ppm(out)
-        image = np.frombuffer(rgb, dtype=np.uint8).reshape(height, width, 3)
-        return image[:, :, ::-1]  # the detector wants BGR
+        return grab_screen(region)
 
     def detect(self, image, region: Box, size: int) -> list[tuple[str, Box]]:
         with self.lock:
@@ -519,6 +564,17 @@ class Tracker:
 
     def grab_jpeg(self, region: Box, scale: float = 1.0) -> tuple[bytes, int, int]:
         x, y, w, h = (int(round(v)) for v in region)
+        if plat.IS_WINDOWS:
+            import cv2
+
+            image = grab_screen(region)
+            if scale != 1.0:
+                size = (max(1, round(image.shape[1] * scale)), max(1, round(image.shape[0] * scale)))
+                image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+            ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if not ok:
+                raise RuntimeError("the screenshot could not be encoded")
+            return data.tobytes(), image.shape[1], image.shape[0]
         cmd = ["grim", "-t", "jpeg", "-q", "80", "-g", f"{x},{y} {w}x{h}"]
         if scale != 1.0:
             cmd += ["-s", f"{scale:.4f}"]
@@ -766,23 +822,26 @@ class Tracker:
 
 def serve() -> int:
     settings = load_settings()
-    path = socket_path()
-    probe = socket.socket(socket.AF_UNIX)
     try:
-        probe.connect(str(path))
+        client_socket().close()
         print("the tracker daemon is already running", file=sys.stderr)
         return 0
     except OSError:
+        pass
+    path = None if plat.IS_WINDOWS else socket_path()
+    if path is not None:
         path.unlink(missing_ok=True)
-    finally:
-        probe.close()
     tracker = Tracker(settings)
     threading.Thread(target=tracker.run, name="track-loop", daemon=True).start()
-    server = socket.socket(socket.AF_UNIX)
-    server.bind(str(path))
-    os.chmod(path, 0o600)
+    if path is None:
+        server = socket.socket(socket.AF_INET)
+        server.bind(("127.0.0.1", WINDOWS_PORT))
+    else:
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(str(path))
+        os.chmod(path, 0o600)
     server.listen(4)
-    log(f"listening on {path}")
+    log(f"listening on {path or f'127.0.0.1:{WINDOWS_PORT}'}")
     try:
         while True:
             conn, _ = server.accept()
@@ -810,7 +869,8 @@ def serve() -> int:
                 conn.sendall((json.dumps(reply) + "\n").encode())
     finally:
         server.close()
-        path.unlink(missing_ok=True)
+        if path is not None:
+            path.unlink(missing_ok=True)
         if tracker.overlay is not None:
             tracker.overlay.terminate()
     return 0
@@ -820,10 +880,12 @@ def serve() -> int:
 
 
 def request(message: dict, timeout: float = 200.0) -> dict | None:
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(timeout)
     try:
-        s.connect(str(socket_path()))
+        s = client_socket()
+    except OSError:
+        return None
+    try:
+        s.settimeout(timeout)
         s.sendall((json.dumps(message) + "\n").encode())
         return json.loads(s.makefile("r").readline() or "{}")
     except OSError:
@@ -843,10 +905,10 @@ def start_daemon() -> bool:
             stdin=subprocess.DEVNULL,
             stdout=logfile,
             stderr=logfile,
-            start_new_session=True,
+            **plat.detached(),
         )
-    for _ in range(100):
-        if socket_path().exists() and request({"cmd": "warm"}, timeout=2) is not None:
+    for _ in range(300 if plat.IS_WINDOWS else 100):
+        if request({"cmd": "warm"}, timeout=2) is not None:
             return True
         time.sleep(0.1)
     return False

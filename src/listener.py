@@ -39,10 +39,21 @@ FRAME_MS = 30
 FRAME_SAMPLES = RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SAMPLES * 2
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plat  # noqa: E402
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_DIR / "config" / "listener.toml"
 FREEFALL_CLI = PROJECT_DIR / "bin" / "freefall-cli"
 TRACK_CLI = PROJECT_DIR / "bin" / "sankalpa-track"
+RUN_SCRIPT = PROJECT_DIR / "src" / "run_freefall.py"
+
+
+def track_command() -> list[str]:
+    """The tracker's command line (a shell script on Linux)."""
+    if plat.IS_WINDOWS:
+        return [sys.executable, str(PROJECT_DIR / "src" / "tracker.py")]
+    return [str(TRACK_CLI)]
 LISTENER_DIR = Path(__file__).resolve().parent
 
 CANCEL_WORDS = {
@@ -282,6 +293,13 @@ def route_mode(cfg: ListenerConfig, text: str) -> str:
 def notify(cfg: ListenerConfig, title: str, body: str = "", urgency: str = "normal") -> None:
     if not cfg.notify:
         return
+    if plat.IS_WINDOWS:
+        try:
+            cmd = [*plat.win_script("toast.py"), "--title", title, "--duration", "3.5", body or " "]
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as exc:
+            log(f"toast failed: {exc}")
+        return
     try:
         if shutil.which("omarchy-notification-send"):
             cmd = ["omarchy-notification-send", "-u", urgency, "-t", "3500", title]
@@ -323,7 +341,11 @@ def play_chime(cfg: ListenerConfig, *, ready: bool = True) -> None:
             with tempfile.NamedTemporaryFile(prefix="freefall-chime-", suffix=".wav", delete=False) as tf:
                 tf.write(wav_bytes)
                 tmp_path = tf.name
-            if shutil.which("pw-play"):
+            if plat.IS_WINDOWS:
+                import winsound
+
+                winsound.PlaySound(tmp_path, winsound.SND_FILENAME)
+            elif shutil.which("pw-play"):
                 subprocess.run(["pw-play", tmp_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
             elif shutil.which("paplay"):
                 subprocess.run(["paplay", tmp_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
@@ -358,7 +380,7 @@ def dispatch_tracking(cfg: ListenerConfig, task_text: str) -> bool:
     t0 = time.monotonic()
     args = ["--stop"] if kind == "stop" else names
     try:
-        out = subprocess.run([str(TRACK_CLI), *args], capture_output=True, text=True, timeout=240)
+        out = subprocess.run([*track_command(), *args], capture_output=True, text=True, timeout=240, **plat.hidden())
         reply = json.loads(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else {}
     except Exception as exc:
         reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -405,7 +427,12 @@ def dispatch_freefall(
     env["SANKALPA_SOURCE"] = source
     env["SANKALPA_RAW_TRANSCRIPT"] = raw_transcript
 
-    if headless or not cfg.launch_in_terminal or not shutil.which("omarchy-launch-tui"):
+    if plat.IS_WINDOWS:
+        # No terminal window on Windows: every request runs headless, and
+        # the answer comes as a toast.
+        env["SANKALPA_HEADLESS"] = "1"
+        cmd = [sys.executable, str(RUN_SCRIPT), "--mode", mode, "--text", task_text]
+    elif headless or not cfg.launch_in_terminal or not shutil.which("omarchy-launch-tui"):
         cmd = [cli, "--source", source, "--raw", raw_transcript, "--headless", "--mode", mode, task_text]
     else:
         cmd = [
@@ -424,7 +451,7 @@ def dispatch_freefall(
         ]
 
     try:
-        subprocess.Popen(cmd, start_new_session=True, env=env)
+        subprocess.Popen(cmd, env=env, **plat.detached(), **({"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if plat.IS_WINDOWS else {}))
     except Exception as exc:
         log(f"failed to launch Freefall: {exc}")
         notify(cfg, "Freefall launch failed", str(exc), urgency="critical")
@@ -432,6 +459,12 @@ def dispatch_freefall(
 
 
 def open_mic_stream() -> subprocess.Popen[bytes]:
+    if plat.IS_WINDOWS:
+        sys.path.insert(0, str(plat.WIN_DIR))
+        import mic
+
+        log("starting microphone stream: the default input device (sounddevice)")
+        return mic.MicStream(RATE, FRAME_SAMPLES)  # type: ignore[return-value]
     if shutil.which("pw-record"):
         cmd = [
             "pw-record",
@@ -786,12 +819,15 @@ def main() -> int:
         return 0 if triggered else 1
 
     # Load the tracker's models now, so the first "track ..." is fast.
-    if TRACK_CLI.is_file() and (PROJECT_DIR / ".venv-track").is_dir():
-        subprocess.Popen([str(TRACK_CLI), "--warm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if (PROJECT_DIR / ".venv-track").is_dir():
+        subprocess.Popen(
+            [*track_command(), "--warm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **plat.hidden()
+        )
     listener = WakeListener(cfg)
     signal.signal(signal.SIGTERM, lambda *_: listener.stop())
     signal.signal(signal.SIGINT, lambda *_: listener.stop())
-    signal.signal(signal.SIGHUP, lambda *_: listener.reload_event.set())
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, lambda *_: listener.reload_event.set())
     return listener.run()
 
 
