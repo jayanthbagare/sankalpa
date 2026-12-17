@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-# Live object tracking on screen: sankalpa-track pen | --stop | --status | --warm | --quit
-PROJECT_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-exec /usr/bin/python3 "$PROJECT_DIR/src/tracker.py" "$@"

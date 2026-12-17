@@ -25,7 +25,7 @@ aliases = [
   "son kalpa",
 ]
 
-# Offline local Whisper model (faster-whisper int8 on CPU)
+# Offline local Whisper model (whisper.cpp; models/ggml-<name>.bin, downloaded at the first start)
 # Options: "tiny", "base", "small"
 whisper_model = "base"
 language = "en"

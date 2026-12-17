@@ -1,0 +1,42 @@
+[package]
+name = "sankalpa"
+description = "Sankalpa: a voice wake word, drive mode, on-screen drawing and live tracking on top of Freefall"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "sankalpa"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+unicode-normalization = "0.1.26"
+whisper-rs = { version = "0.16.0", optional = true }
+
+[features]
+# Speech to text (whisper.cpp, built from source: needs cmake and a C++ compiler).
+default = ["stt"]
+stt = ["dep:whisper-rs"]
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18.2"
+ctrlc = { version = "3", features = ["termination"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Media_Audio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { version = "0.11.5", features = ["v4_12"] }
+gtk4-layer-shell = "0.9.0"
+pangocairo = "0.22.9"
+
+[profile.release]
+opt-level = 3
+strip = true

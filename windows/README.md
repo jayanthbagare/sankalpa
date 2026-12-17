@@ -1,9 +1,11 @@
 # Sankalpa on Windows
 
-**Status: ported, not yet run on a Windows machine.** The Windows code was written on Linux. The Rust client
-type-checks for Windows (`cargo check --target x86_64-pc-windows-msvc`) and its logic tests pass; the Python parts
-that are shared with Linux are tested there. Nothing here has been started on Windows yet: expect to fix small things
-on the first run, and please send back the output of the steps under "First run" below.
+**Status: written on Linux, not yet run on a Windows machine.** Sankalpa is one Rust program (`rs/`, `sankalpa.exe`)
+plus the Freefall client (`freefall-windows.exe`), Freefall's brain (Python) and the tracker daemon (Python:
+ultralytics and OpenCV). The Windows code of both Rust programs type-checks for Windows
+(`cargo check --target x86_64-pc-windows-msvc`), except the speech-to-text library (whisper.cpp), which only builds on
+Windows itself; the logic shared with Linux is tested there. Nothing here has been started on Windows yet: expect to
+fix small things on the first run, and please send back the output of the steps under "First run" below.
 
 ## What you get
 
@@ -19,7 +21,8 @@ Say "Sankalpa", then a request:
 ## Install
 
 Needs Windows 10 (2004 or later) or 11, [Python 3.12](https://www.python.org/downloads/) with the `py` launcher, Git,
-and [Rust](https://rustup.rs) with the Visual Studio C++ build tools (rustup offers to install them).
+[Rust](https://rustup.rs) with the Visual Studio C++ build tools (rustup offers to install them), and CMake and LLVM
+(`winget install Kitware.CMake LLVM.LLVM`; they build the speech-to-text library).
 
 ```powershell
 git clone --recurse-submodules https://github.com/jayanthbagare/sankalpa C:\sankalpa
@@ -34,13 +37,15 @@ Clone to a short path (`C:\sankalpa`): the Rust build fails with `LNK1104` when 
 
 Do these in order, each in a terminal in `C:\sankalpa`; stop at the first one that fails and send its output.
 
-1. `windows\sankalpa-run.cmd guide "What time does the clock show?"` — an answer in a toast at the bottom right.
+0. `windows\sankalpa.cmd overlay --demo` — a box, a circle, an arrow and a label over the screen for 12 seconds;
+   `windows\sankalpa.cmd toast "hello"` — a card at the bottom right. (No model, no microphone.)
+1. `windows\sankalpa.cmd run --mode guide --text "What time does the clock show?"` — an answer in a toast at the bottom right.
    Windows draws a yellow border while the screen is shared.
-2. `windows\sankalpa-run.cmd guide "Draw a box around the Start button"` — an orange box on it for 12 seconds.
-3. `windows\sankalpa-run.cmd drive "Open Notepad and type hello"` — Notepad opens and the text appears. Move the
+2. `windows\sankalpa.cmd run --mode guide --text "Draw a box around the Start button"` — an orange box on it for 12 seconds.
+3. `windows\sankalpa.cmd run --mode drive --text "Open Notepad and type hello"` — Notepad opens and the text appears. Move the
    mouse during a run: it must stop.
-4. `windows\sankalpa-track.cmd person` with a person in a video on screen — a box follows them;
-   `windows\sankalpa-track.cmd --status`, then `--stop`. Log: `state\tracker.log`.
+4. `windows\sankalpa.cmd track person` with a person in a video on screen — a box follows them;
+   `windows\sankalpa.cmd track --status`, then `track --stop`. Log: `state\tracker.log`.
 5. `windows\start-sankalpa.cmd`, then say "Sankalpa" and, after the chime, "what is on my screen?".
 
 Every request is recorded in `state\recent-requests.log` (the last five, with the model's lines and errors).
@@ -50,10 +55,10 @@ Every request is recorded in `state\recent-requests.log` (the last five, with th
 | Part | Linux (Hyprland) | Windows |
 | :--- | :--- | :--- |
 | Client | `freefall-linux`: Wayland virtual pointer and keyboard, evdev takeover | `freefall-windows`: `SendInput`, low-level hooks (upstream), plus this fork's `--confirm-command`, `--draw-command` and `open "Name"` (Start menu shortcuts, folders, web links) |
-| Microphone | `pw-record` | `sounddevice` (`src/win/mic.py`) |
+| Microphone | `pw-record` | the default input device (WASAPI, through `cpal`) |
 | Screen capture for tracking | `grim` | `mss` |
-| Overlay | GTK layer-shell (`bin/sankalpa-overlay`) | tkinter, click-through, hidden from screen capture (`src/win/overlay.py`) |
-| Toasts, Yes / No | GTK (`bin/sankalpa-toast`, `bin/sankalpa-confirm`) | tkinter toast, a system message box (`src/win/toast.py`, `confirm.py`) |
+| Overlay (`sankalpa overlay`) | GTK layer-shell | a Win32 layered window: click-through, hidden from screen capture |
+| Toasts, Yes / No (`sankalpa toast`, `sankalpa confirm`) | GTK | a Win32 window, a system message box |
 | Tracker daemon | Unix socket | loopback port 47613 |
 | Tracker search | window by window | the screen's quarters, then the whole screen (primary monitor only) |
 | Start at login | systemd user service | not set up: run `windows\start-sankalpa.cmd` |
@@ -63,6 +68,6 @@ Settings are the same files: `config\listener.toml` (wake word, modes, tracker) 
 
 ## Known gaps
 
-- The Omarchy menu, the launcher entry and the terminal chat (`freefall-cli`) are Linux only.
+- The Omarchy menu and the launcher entry are Linux only (`windows\sankalpa.cmd session` gives the typed prompt).
 - Esc twice may not reach Freefall while a window running as administrator has the focus.
 - Tracking sees the primary monitor only.

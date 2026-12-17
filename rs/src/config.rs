@@ -1,0 +1,115 @@
+//! `config/listener.toml`: the wake word, the modes, the toast and the
+//! microphone thresholds. A missing or broken file means the defaults.
+
+use serde::Deserialize;
+
+use crate::paths;
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub keyword: String,
+    pub keyword_meaning: String,
+    pub aliases: Vec<String>,
+    pub whisper_model: String,
+    pub language: String,
+    pub cpu_threads: i32,
+    pub freefall_mode: String,
+    /// Mode for spoken requests to do something ("open Firefox").
+    pub action_mode: String,
+    pub launch_in_terminal: bool,
+    pub auto_guide_questions: bool,
+    pub toast_enabled: bool,
+    pub toast_duration_s: f64,
+    pub toast_opacity: f64,
+    pub overlay_duration_s: f64,
+    pub armed_timeout_s: f64,
+    pub min_rms: f64,
+    pub speech_ratio: f64,
+    pub silence_ms: u64,
+    pub max_utterance_s: f64,
+    pub cooldown_s: f64,
+    pub play_chime: bool,
+    pub notify: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            keyword: "sankalpa".into(),
+            keyword_meaning: "Conscious intention & resolve (सङ्कल्प)".into(),
+            aliases: [
+                "sankalpa", "sankalp", "sankulpa", "sankalpaa", "sankhalpa", "sankalpha", "san kalpa", "sun kalpa",
+                "sang kalpa", "son kalpa",
+            ]
+            .map(String::from)
+            .to_vec(),
+            whisper_model: "base".into(),
+            language: "en".into(),
+            cpu_threads: 4,
+            freefall_mode: "dry-run".into(),
+            action_mode: "drive".into(),
+            launch_in_terminal: true,
+            auto_guide_questions: true,
+            toast_enabled: true,
+            toast_duration_s: 6.0,
+            toast_opacity: 0.56,
+            overlay_duration_s: 12.0,
+            armed_timeout_s: 12.0,
+            min_rms: 350.0,
+            speech_ratio: 2.6,
+            silence_ms: 900,
+            max_utterance_s: 15.0,
+            cooldown_s: 1.5,
+            play_chime: true,
+            notify: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let mut cfg: Config = toml::from_str(text).map_err(|err| err.to_string())?;
+        let keyword = cfg.keyword.to_lowercase();
+        if !keyword.is_empty() && !cfg.aliases.iter().any(|a| a.to_lowercase() == keyword) {
+            cfg.aliases.insert(0, keyword);
+        }
+        Ok(cfg)
+    }
+
+    pub fn load() -> Config {
+        let path = paths::listener_config();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Config::parse(&text).unwrap_or_else(|err| {
+                eprintln!("warning: failed to parse {}: {err}; using defaults", path.display());
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        }
+    }
+
+    /// The wake word as a title: "Sankalpa".
+    pub fn title(&self) -> String {
+        let mut chars = self.keyword.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect(),
+            None => "Sankalpa".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_overrides_defaults_and_other_keys_are_ignored() {
+        let cfg = Config::parse("keyword = \"jarvis\"\ncooldown_s = 2\ntracker_confidence = 0.2\nsilence_ms = 700\n");
+        let cfg = cfg.unwrap();
+        assert_eq!((cfg.keyword.as_str(), cfg.cooldown_s, cfg.silence_ms), ("jarvis", 2.0, 700));
+        assert_eq!(cfg.aliases[0], "jarvis", "the keyword is one of its own aliases");
+        assert_eq!(cfg.title(), "Jarvis");
+        assert_eq!(cfg.action_mode, "drive");
+        assert!(Config::parse("keyword = [").is_err());
+    }
+}

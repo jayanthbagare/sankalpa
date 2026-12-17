@@ -1,42 +1,14 @@
 #!/usr/bin/env python3
-"""The tracker's parts that need no model: python3 tests/test_tracker.py"""
+"""The tracker daemon's parts that need no model: python3 tests/test_tracker.py
+
+(Understanding a spoken request is tested in rs/src/track.rs: cargo test.)
+"""
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import tracker as t  # noqa: E402
-
-
-class Parse(unittest.TestCase):
-    def test_requests(self):
-        cases = {
-            "track the pen": ("track", ["pen"]),
-            "Can you track the pen in the video stream on the screen?": ("track", ["pen"]),
-            "follow my hand and the coffee mug": ("track", ["hand", "coffee mug"]),
-            "track the red pen, the phone and a book really fast": ("track", ["red pen", "phone", "book"]),
-            "Track the pen and the video stream and draw a bounding box around it.": ("track", ["pen"]),
-            "If there's a blue pen in the video stream, track it.": ("track", ["blue pen"]),
-            "If there's a blue pen and the video stream draw a bounding box around it and start tracking it.": (
-                "track",
-                ["blue pen"],
-            ),
-            "Do you see the cup? If so follow it": ("track", ["cup"]),
-            "draw a box around the pen and keep tracking it": ("track", ["pen"]),
-            "find my phone and the mug and track them": ("track", ["phone", "mug"]),
-            "draw a bounding box around the pen": None,
-            "what is this track called": None,
-            "follow up on the email": None,
-            "open Firefox and follow the first link": None,
-            "stop tracking": ("stop", []),
-            "please stop the tracker": ("stop", []),
-            "open Firefox": None,
-            "track it": None,
-            "what is on the race track": None,
-            "": None,
-        }
-        for text, want in cases.items():
-            self.assertEqual(t.parse_request(text), want, text)
 
 
 class Geometry(unittest.TestCase):

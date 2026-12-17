@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Sankalpa's live object tracker: boxes that follow what you name on screen.
 
-    sankalpa-track pen                 track "pen" (starts the daemon if needed)
-    sankalpa-track "pen" "coffee mug"  several things at once
-    sankalpa-track --stop              stop tracking (the daemon stays warm)
-    sankalpa-track --status            what it is doing and how fast
-    sankalpa-track --warm              start the daemon and load the models
-    sankalpa-track --quit              stop the daemon
+    sankalpa track pen                 track "pen" (starts this daemon if needed)
+    sankalpa track pen "coffee mug"    several things at once
+    sankalpa track --stop | --status | --warm | --quit
+
+This file is the daemon only (`tracker.py --daemon`): the part of Sankalpa
+that needs ultralytics and OpenCV. The `sankalpa` program (rs/) understands
+the spoken request, starts the daemon and talks to it over a socket, one
+JSON message per line.
 
 Everything runs on this computer; no screenshot leaves it. A daemon keeps an
 open-vocabulary detector (YOLOE, text prompted) loaded, so a new request only
 has to encode its words. While tracking it loops:
 
-    grab the screen (grim) -> detect -> send the boxes to bin/sankalpa-overlay
+    grab the screen (grim) -> detect -> send the boxes to `sankalpa overlay`
 
 Once something is found it grabs only a window around it, which is faster
 and sees small things better; when it is lost it looks at the whole screen
@@ -26,8 +28,8 @@ on, many times a second. The model is asked again every `tracker_recheck_s`
 seconds to put the box right or to say the thing is gone. `tracker_ask_model
 = false` keeps every screenshot on this computer.
 
-The parts that need no model (parsing a request, the search window, box
-smoothing, the PPM reader) are pure functions, tested in tests/test_tracker.py.
+The parts that need no model (the search window, box smoothing, the PPM
+reader) are pure functions, tested in tests/test_tracker.py.
 """
 
 from __future__ import annotations
@@ -44,15 +46,10 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import plat  # noqa: E402
-
+IS_WINDOWS = os.name == "nt"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_DIR / "config" / "listener.toml"
 MODELS_DIR = PROJECT_DIR / "models"
-OVERLAY_BIN = PROJECT_DIR / "bin" / "sankalpa-overlay"
-TRACK_VENV = PROJECT_DIR / ".venv-track"
-TRACK_PYTHON = plat.venv_python(TRACK_VENV)
 # Windows has no Unix sockets in Python: the daemon listens on this loopback port.
 WINDOWS_PORT = 47613
 LOG_PATH = PROJECT_DIR / "state" / "tracker.log"
@@ -64,8 +61,8 @@ def socket_path() -> Path:
 
 
 def client_socket() -> socket.socket:
-    """Connected to the daemon, or OSError."""
-    if plat.IS_WINDOWS:
+    """Connected to a running daemon, or OSError."""
+    if IS_WINDOWS:
         s = socket.socket(socket.AF_INET)
         s.connect(("127.0.0.1", WINDOWS_PORT))
     else:
@@ -74,8 +71,18 @@ def client_socket() -> socket.socket:
     return s
 
 
+def hidden() -> dict:
+    """Popen arguments for a console program that must not flash a window."""
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WINDOWS else {}
+
+
 def overlay_command() -> list[str]:
-    return plat.win_script("overlay.py") if plat.IS_WINDOWS else [str(OVERLAY_BIN)]
+    """`sankalpa overlay`: the program that started this daemon names itself."""
+    program = os.environ.get("SANKALPA_BIN")
+    if not program:
+        name = "sankalpa.exe" if IS_WINDOWS else "sankalpa"
+        program = str(PROJECT_DIR / "rs" / "target" / "release" / name)
+    return [program, "overlay"]
 
 
 def grab_screen(region: Box):
@@ -83,7 +90,7 @@ def grab_screen(region: Box):
     import numpy as np
 
     x, y, w, h = (int(round(v)) for v in region)
-    if plat.IS_WINDOWS:
+    if IS_WINDOWS:
         import mss
 
         with mss.mss() as sct:
@@ -129,105 +136,6 @@ def load_settings(path: Path = CONFIG_PATH) -> Settings:
 
 
 # ------------------------------------------------------------------ pure parts
-
-TRACK_RE = re.compile(
-    r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|just\s+|now\s+|start\s+)*"
-    r"(?:track|tracking|follow(?:ing)?(?!\s+(?:up|along|through|suit)\b)|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]"
-    r"|lock\s+on(?:to)?)\b[\s,:]*(.*)$",
-    re.IGNORECASE,
-)
-STOP_RE = re.compile(
-    r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|just\s+)*"
-    r"(?:stop|end|cancel|quit|no\s+more)\s+(?:the\s+)?(?:track(?:ing|er)?|follow(?:ing)?)\b"
-    r"|^(?:un-?track|stop\s+it)\b",
-    re.IGNORECASE,
-)
-# Where the thing is, said after its name: not part of the name.
-WHERE_RE = re.compile(
-    r"\s+(?:(?:that\s+is\s+|which\s+is\s+|that's\s+)?(?:in|on|from|inside|within|at)\s+(?:the|my|this|that)\s+"
-    r"(?:video|stream|video\s+stream|screen|camera|webcam|picture|frame|window|display|feed|video\s+feed|image)\b.*"
-    r"|(?:for\s+me|please|right\s+now|now|really\s+fast|quickly|fast))\s*$",
-    re.IGNORECASE,
-)
-NOT_A_THING_RE = re.compile(
-    r"^(?:it|them|that|this|objects?|things?"
-    r"|(?:live\s+)?(?:video|stream|video\s+stream|video\s+feed|feed|screen|camera|webcam|picture|frame|window|display|image)"
-    r"|(?:draw|show|put|mark|box|highlight|outline|tell|make|give|keep|let|display|add|use|do|be|please)\b.*)$",
-    re.IGNORECASE,
-)
-ARTICLE_RE = re.compile(r"^(?:the|a|an|my|this|that|these|those|some|all\s+the|all|every|any)\s+", re.IGNORECASE)
-
-
-# The verb anywhere in the sentence ("if there's a pen, track it", "... and
-# start tracking it"), but not the noun ("the race track").
-VERB_RE = re.compile(
-    r"(?<!\bthe )(?<!\ba )(?<!\brace )(?<!\bsound )(?<!\bthis )(?<!\bthat )"
-    r"\b(?:track|tracking|follow(?:ing)?(?=\s+(?:it|them|that)\b)|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]"
-    r"|lock\s+on(?:to)?)\b[\s,:]*(.*)$",
-    re.IGNORECASE,
-)
-# What "it" is, said earlier: "if there's a blue pen ...", "do you see the
-# cup ...", "draw a box around the pen and ...".
-ANTECEDENT_RE = re.compile(
-    r"\b(?:there(?:'s|\s+is|\s+are)|(?:you\s+)?(?:can\s+)?see|find|spot|look\s+for|locate|around|on)\s+(.+)$",
-    re.IGNORECASE,
-)
-CLAUSE_END_RE = re.compile(
-    r"\s*(?:,|\b(?:then|track|tracking|follow|draw|start|begin|show|put|mark|box|highlight|outline|keep|please|if\s+so)\b).*$", re.IGNORECASE
-)
-# "a blue pen and the video stream" is a misheard "in the video stream".
-WHERE_MID_RE = re.compile(
-    r"\s+(?:in|on|from|inside|within|at|and)\s+(?:the|my|this|that)\s+"
-    r"(?:live\s+)?(?:video\s+stream|video\s+feed|video|stream|screen|camera|webcam|picture|frame|window|display|feed|image)\b",
-    re.IGNORECASE,
-)
-
-
-def names_in(rest: str) -> list[str]:
-    """The things named in a phrase: "the red pen, my phone and a book"."""
-    rest = WHERE_MID_RE.sub("", rest).strip(" .,!?")
-    # "…on the screen, please" can stack: peel from the end until stable.
-    while True:
-        peeled = WHERE_RE.sub("", rest).strip(" .,!?")
-        if peeled == rest:
-            break
-        rest = peeled
-    names: list[str] = []
-    for part in re.split(r"\s*(?:,|\band\b|\bplus\b|&)\s*", rest):
-        name = part.strip(" .,!?")
-        while True:
-            stripped = ARTICLE_RE.sub("", name)
-            if stripped == name:
-                break
-            name = stripped
-        name = name.lower()
-        # "... and draw a box around it" names nothing to look for.
-        if NOT_A_THING_RE.match(name) or len(name.split()) > 4:
-            continue
-        if name and name not in names:
-            names.append(name)
-    return names[:8]
-
-
-def parse_request(text: str) -> tuple[str, list[str]] | None:
-    """A spoken tracking request: ("stop", []) or ("track", [names]). None
-    when `text` is not about tracking, or names nothing to track."""
-    s = " ".join((text or "").strip().strip(".!?").split())
-    if not s:
-        return None
-    if STOP_RE.search(s):
-        return ("stop", [])
-    m = TRACK_RE.match(s) or VERB_RE.search(s)
-    if not m:
-        return None
-    names = names_in(m.group(1))
-    if not names:
-        # "track it": what it is was said before the verb.
-        before = ANTECEDENT_RE.search(s[: m.start(1)])
-        if before:
-            names = names_in(re.sub(r"\s+and\s*$", "", CLAUSE_END_RE.sub("", before.group(1))))
-    return ("track", names) if names else None
-
 
 def parse_ppm(data: bytes) -> tuple[int, int, memoryview]:
     """A binary PPM (P6, 8 bits): width, height and the RGB bytes."""
@@ -409,7 +317,7 @@ def visible_windows(screen: Box) -> list[Box]:
     """The windows on the workspace in view, largest first: searching one at
     a time shows the detector each at a higher resolution than the whole
     screen does."""
-    if plat.IS_WINDOWS:
+    if IS_WINDOWS:
         # The screen's four quarters stand in for the windows.
         x, y, w, h = screen
         return [(x + i * w / 2, y + j * h / 2, w / 2, h / 2) for j in (0, 1) for i in (0, 1)]
@@ -431,7 +339,7 @@ def visible_windows(screen: Box) -> list[Box]:
 
 
 def focused_monitor() -> tuple[str, Box]:
-    if plat.IS_WINDOWS:
+    if IS_WINDOWS:
         import ctypes
 
         try:  # physical pixels, as mss grabs and the overlay draws
@@ -564,7 +472,7 @@ class Tracker:
 
     def grab_jpeg(self, region: Box, scale: float = 1.0) -> tuple[bytes, int, int]:
         x, y, w, h = (int(round(v)) for v in region)
-        if plat.IS_WINDOWS:
+        if IS_WINDOWS:
             import cv2
 
             image = grab_screen(region)
@@ -828,7 +736,7 @@ def serve() -> int:
         return 0
     except OSError:
         pass
-    path = None if plat.IS_WINDOWS else socket_path()
+    path = None if IS_WINDOWS else socket_path()
     if path is not None:
         path.unlink(missing_ok=True)
     tracker = Tracker(settings)
@@ -876,67 +784,11 @@ def serve() -> int:
     return 0
 
 
-# ------------------------------------------------------------------ the client
-
-
-def request(message: dict, timeout: float = 200.0) -> dict | None:
-    try:
-        s = client_socket()
-    except OSError:
-        return None
-    try:
-        s.settimeout(timeout)
-        s.sendall((json.dumps(message) + "\n").encode())
-        return json.loads(s.makefile("r").readline() or "{}")
-    except OSError:
-        return None
-    finally:
-        s.close()
-
-
-def start_daemon() -> bool:
-    if not TRACK_PYTHON.is_file():
-        print(f"the tracker is not installed: {TRACK_PYTHON} is missing (see README)", file=sys.stderr)
-        return False
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOG_PATH, "ab") as logfile:
-        subprocess.Popen(
-            [str(TRACK_PYTHON), "-u", str(Path(__file__).resolve()), "--daemon"],
-            stdin=subprocess.DEVNULL,
-            stdout=logfile,
-            stderr=logfile,
-            **plat.detached(),
-        )
-    for _ in range(300 if plat.IS_WINDOWS else 100):
-        if request({"cmd": "warm"}, timeout=2) is not None:
-            return True
-        time.sleep(0.1)
-    return False
-
-
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--daemon"]:
         return serve()
-    if not argv or argv[0] in ("-h", "--help"):
-        print(__doc__)
-        return 0 if argv else 2
-    if argv[0] == "--parse":
-        print(json.dumps(parse_request(" ".join(argv[1:]))))
-        return 0
-    simple = {"--stop": "stop", "--status": "status", "--quit": "quit"}
-    if argv[0] in simple:
-        reply = request({"cmd": simple[argv[0]]})
-        print(json.dumps(reply if reply is not None else {"ok": True, "running": False}))
-        return 0
-    message = {"cmd": "warm"} if argv[0] == "--warm" else {"cmd": "track", "names": argv}
-    reply = request(message)
-    if reply is None:
-        if not start_daemon():
-            print('{"ok": false, "error": "the tracker daemon did not start; see state/tracker.log"}')
-            return 1
-        reply = request(message)
-    print(json.dumps(reply))
-    return 0 if reply and reply.get("ok") else 1
+    print(__doc__)
+    return 2
 
 
 if __name__ == "__main__":
