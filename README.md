@@ -149,3 +149,11 @@ omarchy menu refresh
 # Restart Hyprland portal after editing config/xdph.conf
 systemctl --user restart xdg-desktop-portal-hyprland.service
 ```
+
+## Contributors
+
+- Jayanth Bagare ([@jayanthbagare](https://github.com/jayanthbagare)): design, direction and testing.
+- Claude (Anthropic's AI model, working through Claude Code): the Rust program in `rs/`, the tracker daemon, the
+  drive-mode, drawing and Windows changes in the Freefall fork, and this documentation.
+
+Sankalpa is built on [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar.

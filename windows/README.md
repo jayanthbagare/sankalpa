@@ -20,18 +20,95 @@ Say "Sankalpa", then a request:
 
 ## Install
 
-Needs Windows 10 (2004 or later) or 11, [Python 3.12](https://www.python.org/downloads/) with the `py` launcher, Git,
-[Rust](https://rustup.rs) with the Visual Studio C++ build tools (rustup offers to install them), and CMake and LLVM
-(`winget install Kitware.CMake LLVM.LLVM`; they build the speech-to-text library).
+About 30 minutes, most of it downloads and compiling. You need Windows 10 (version 2004 or later) or Windows 11,
+64-bit, about 8 GB of free disk space, a microphone, and an [OpenRouter](https://openrouter.ai) API key of your own.
+
+### 1. Tools
+
+In PowerShell (winget comes with Windows 10 and 11):
+
+```powershell
+winget install Git.Git
+winget install Python.Python.3.12
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install Kitware.CMake
+winget install LLVM.LLVM
+```
+
+Then **close PowerShell and open a new one**, so the new programs are on `PATH`, and check:
+
+```powershell
+git --version; py -3.12 --version; cargo --version; cmake --version
+```
+
+| Tool | Why |
+| :--- | :--- |
+| Git | fetches Sankalpa and the Freefall fork (a submodule) |
+| Python 3.12 (with the `py` launcher) | Freefall's brain and the tracker daemon |
+| Rust + Visual Studio C++ build tools | builds `sankalpa.exe` and `freefall-windows.exe` |
+| CMake, LLVM | build the speech-to-text library (whisper.cpp) inside `sankalpa.exe` |
+
+### 2. Get the code
+
+The repository is private: ask its owner to add your GitHub account as a collaborator first, and sign in when Git asks.
 
 ```powershell
 git clone --recurse-submodules https://github.com/jayanthbagare/sankalpa C:\sankalpa
 cd C:\sankalpa
-powershell -ExecutionPolicy Bypass -File windows\install.ps1
-setx OPENROUTER_API_KEY "sk-or-..."     # your own OpenRouter key; then open a new terminal
 ```
 
-Clone to a short path (`C:\sankalpa`): the Rust build fails with `LNK1104` when paths pass 260 characters.
+Clone to a short path such as `C:\sankalpa`: the Rust build fails with `LNK1104` when paths pass 260 characters.
+The two files in `bin\` are links for Linux; ignore them.
+
+### 3. Build and set up
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\install.ps1
+```
+
+It checks the tools, creates two Python environments (`.venv-track` for the tracker, `freefall\.venv` for the brain),
+builds the two programs, and copies `config\config.toml` to `%USERPROFILE%\.config\freefall\config.toml` (the model
+settings; an existing file is kept). It is safe to run again at any time.
+
+### 4. Your API key
+
+```powershell
+setx OPENROUTER_API_KEY "sk-or-..."
+```
+
+Then open a new terminal again (`setx` does not change the one you are in).
+
+### 5. Microphone
+
+Settings → Privacy & security → Microphone: switch on "Let desktop apps access your microphone". Sankalpa listens to
+the default input device.
+
+### 6. Start
+
+```powershell
+cd C:\sankalpa
+windows\start-sankalpa.cmd
+```
+
+The first start downloads the speech model (150 MB) into `models\`. When it prints `listening for keyword "Sankalpa"`,
+say "Sankalpa", wait for the chime, and say a request. Close the window or press Ctrl+C to stop. Before relying on
+the voice, go through "First run" below once.
+
+### If something fails
+
+| What you see | What to do |
+| :--- | :--- |
+| `py`, `cargo`, `cmake` "is not installed or not on PATH" | Open a new terminal after installing; `py -0` lists the Pythons the launcher sees. |
+| `Unable to find libclang` while building | `$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"`, then run the installer again. |
+| `link.exe not found`, `LNK1104`, or a missing Windows SDK | The Visual Studio build tools line above did not finish (rerun it), or the path is too long (clone to `C:\sankalpa`). |
+| `running scripts is disabled on this system` | Use the full command from step 3, with `-ExecutionPolicy Bypass`. |
+| `git clone` says the repository is not found | Your GitHub account has no access yet (step 2). |
+| A run ends with an HTTP 401 or 402 error | The key is missing or out of credit: `echo $env:OPENROUTER_API_KEY` in a new terminal. |
+| It never reacts to "Sankalpa" | Check step 5 and the default input device; lower `min_rms` in `config\listener.toml` if your microphone is quiet. |
+| Anything else | Send the terminal output and `state\recent-requests.log` (and `state\tracker.log` for tracking). |
+
+To update later: `git pull --recurse-submodules`, then run the installer again.
 
 ## First run
 
