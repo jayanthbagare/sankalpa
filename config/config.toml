@@ -1,0 +1,15 @@
+# FreeFall user config (~/.config/freefall/config.toml)
+# Uses OpenRouter via openai-compatible so models with mandatory reasoning
+# (like google/gemini-4-hydrogen) are not rejected by Freefall's OpenRouter
+# adapter sending reasoning={"enabled": false}.
+provider = "openai-compatible:google/gemini-4-hydrogen"
+max_tokens = 8192
+# Sankalpa's client may use drive mode (the real pointer and keyboard). It
+# still has to ask for it on every run (--allow-drive).
+drive_allowed = true
+
+[keys]
+openai-compatible = "OPENROUTER_API_KEY"
+
+[base_urls]
+openai-compatible = "https://openrouter.ai/api/v1"

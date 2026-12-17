@@ -1,0 +1,66 @@
+# Freefall Always-On Wake Word Listener Configuration
+#
+# Wake keyword from Indian philosophy:
+#   Sankalpa (सङ्कल्प) — conscious intention, heartfelt resolve that initiates
+#   purposeful action (Upanishads & Yoga philosophy).
+#
+# Say either:
+#   1. "Sankalpa, <your request>"  (single breath — dispatches immediately)
+#   2. "Sankalpa"                  (chime + notification -> speak your request)
+
+keyword = "sankalpa"
+keyword_meaning = "Conscious intention & resolve (सङ्कल्प)"
+
+# Phonetic variants matched locally so natural accents never miss
+aliases = [
+  "sankalpa",
+  "sankalp",
+  "sankulpa",
+  "sankalpaa",
+  "sankhalpa",
+  "sankalpha",
+  "san kalpa",
+  "sun kalpa",
+  "sang kalpa",
+  "son kalpa",
+]
+
+# Offline local Whisper model (faster-whisper int8 on CPU)
+# Options: "tiny", "base", "small"
+whisper_model = "base"
+language = "en"
+cpu_threads = 4
+
+# Freefall execution settings
+# Modes supported by freefall-linux: "dry-run", "guide", "background"
+freefall_mode = "dry-run"
+# Mode for spoken requests to do something ("open Firefox", "click Save").
+#   "drive"   Sankalpa moves the real pointer and types on the real keyboard.
+#             Touch the mouse or keyboard, or press Esc twice, to stop it.
+#   "dry-run" it only plans and touches nothing.
+action_mode = "drive"
+launch_in_terminal = true
+# Automatically run spoken questions / answer requests in headless guide mode
+# so no terminal window covers your screen and the answer appears in the toast.
+auto_guide_questions = true
+
+# Large translucent overlay toast for Sankalpa's answers
+toast_enabled = true
+toast_duration_s = 6.0
+toast_opacity = 0.56
+
+# Drawings on screen (a box around something, an arrow, a labelled point):
+# how long each stays before it fades.
+overlay_duration_s = 12.0
+
+# Listening & VAD tuning
+armed_timeout_s = 12.0
+min_rms = 350.0
+speech_ratio = 2.6
+silence_ms = 900
+max_utterance_s = 15.0
+cooldown_s = 2.0
+
+# User feedback
+play_chime = true
+notify = true

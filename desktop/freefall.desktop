@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Freefall
+GenericName=Computer-Use Agent
+Comment=Voice-and-screen computer-use agent (wake keyword: Sankalpa)
+Exec=omarchy-launch-tui --app-id=TUI.float --title=Freefall /home/happyveggie/Projects/sankalpa/bin/freefall-cli
+Icon=freefall
+StartupWMClass=TUI.float
+Terminal=false
+Type=Application
+Categories=Utility;Development;
+Keywords=freefall;agent;ai;voice;sankalpa;automation;
+StartupNotify=true

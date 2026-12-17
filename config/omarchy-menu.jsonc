@@ -1,0 +1,68 @@
+{
+  // Extend the Quickshell Omarchy menu with JSONC.
+  //
+  // IDs are object keys. The parent is inferred from the dotted id, so
+  // "personal.notes" appears under "personal", and "personal" appears on the
+  // root menu. Reuse an existing id to override/extend it.
+  //
+  // Fields:
+  //   icon        Nerd Font glyph shown in the icon column.
+  //   label       Visible row title.
+  //   action      Shell command to run. If omitted, the row is a submenu.
+  //   target      Existing submenu id to open. Use for links/aliases.
+  //   provider    Runtime provider function/command returning JSON rows.
+  //   aliases     alternate `omarchy menu summon <name>` routes; also searchable.
+  //   description Optional subtitle and extra search text.
+  //   when        Shell condition; hide row when it fails.
+  //   checked     Shell condition; append ✓ when it succeeds.
+
+  "freefall": {
+    "icon": "󰍬",
+    "label": "Freefall",
+    "description": "Computer-use agent & voice listener (Sankalpa)",
+    "aliases": ["freefall", "sankalpa"]
+  },
+  "freefall.ask": {
+    "icon": "󰭹",
+    "label": "Ask Freefall",
+    "description": "Prompt Freefall to run a task",
+    "action": "/home/happyveggie/Projects/sankalpa/bin/freefall-cli --ask"
+  },
+  "freefall.guide": {
+    "icon": "󰋗",
+    "label": "Guide Mode",
+    "description": "Ask Freefall for on-screen guidance without acting",
+    "action": "/home/happyveggie/Projects/sankalpa/bin/freefall-cli --ask --mode guide"
+  },
+  "freefall.session": {
+    "icon": "󰆍",
+    "label": "Interactive Session",
+    "description": "Open Freefall CLI in a floating terminal",
+    "action": "omarchy-launch-tui --app-id=TUI.float --title=Freefall /home/happyveggie/Projects/sankalpa/bin/freefall-cli"
+  },
+  "freefall.listen": {
+    "icon": "󰍬",
+    "label": "Always Listening (Sankalpa)",
+    "description": "Toggle hands-free wake-word listener",
+    "checked": "systemctl --user is-active --quiet freefall-listener.service",
+    "action": "/home/happyveggie/Projects/sankalpa/bin/freefall-cli --toggle-listener"
+  },
+  "freefall.config": {
+    "icon": "󰒓",
+    "label": "Listener Config",
+    "description": "Edit wake keyword, mode, and VAD settings",
+    "action": "/home/happyveggie/Projects/sankalpa/bin/freefall-cli --edit-config"
+  },
+  "freefall.history": {
+    "icon": "󰋚",
+    "label": "Recent Requests (Last 5)",
+    "description": "Inspect complete debug logs of the last 5 Sankalpa requests",
+    "action": "omarchy-launch-tui --app-id=TUI.float --title='Sankalpa Recent Requests' /home/happyveggie/Projects/sankalpa/bin/freefall-cli --history"
+  },
+  "freefall.logs": {
+    "icon": "󰌱",
+    "label": "Listener Logs",
+    "description": "Watch live Sankalpa voice detections",
+    "action": "omarchy-launch-tui --app-id=TUI.float --title='Freefall Listener Logs' journalctl --user -u freefall-listener.service -f"
+  }
+}
