@@ -71,10 +71,19 @@ uv venv --python 3.12 freefall/.venv && uv pip install --python freefall/.venv/b
 "Sankalpa, track the pen" (or "follow my hand and the mug") puts boxes on what you name and keeps them on it as it
 moves; "Sankalpa, stop tracking" ends it. This does not go to Freefall's model: `src/tracker.py` keeps an
 open-vocabulary detector (YOLOE) loaded in a daemon, grabs the screen with `grim` and draws through
-`bin/sankalpa-overlay`. Nothing leaves the computer. A request starts in about half a second; boxes update four to six
+`bin/sankalpa-overlay`. A request starts in about half a second; boxes update four to six
 times a second on a laptop CPU. While nothing is found it searches each window in turn, then the whole screen; once
 found it watches only the area around the thing. It holds about 1.2 GB of memory and stops by itself after
-`tracker_timeout_s` (5 minutes). By hand: `bin/sankalpa-track pen`, `--stop`, `--status`, `--quit`;
+`tracker_timeout_s` (5 minutes).
+
+The request can be said many ways: "track the pen", "if there's a blue pen in the video, track it", "draw a box around
+the cup and keep tracking it". Only the thing's name is kept.
+
+The detector does not know every thing (a thin pen on a desk, a logo). When it finds nothing for `tracker_ask_after_s`
+(1.5 s), the model in `config/config.toml` is asked where the thing is in one screenshot (2–4 s), and a small visual
+tracker (OpenCV's ViT tracker, about 30 updates a second) follows that spot. The model is asked again every
+`tracker_recheck_s` (6 s) to tighten the box, to find the thing again, or to say it is gone. With
+`tracker_ask_model = false` no screenshot leaves the computer, and only things the detector knows are found. By hand: `bin/sankalpa-track pen`, `--stop`, `--status`, `--quit`;
 `state/tracker.log` records every two seconds what it found and how sure it was; settings are the `tracker_*` keys in `config/listener.toml`.
 
 ```bash

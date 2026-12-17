@@ -75,3 +75,9 @@ tracker_search_size = 960
 tracker_window_size = 640
 # Tracking ends by itself after this many seconds.
 tracker_timeout_s = 300.0
+# When the detector finds nothing for this long, ask the model in config.toml
+# where the thing is (one screenshot goes to it), then follow that spot with a
+# local visual tracker; ask again every tracker_recheck_s to correct the box.
+tracker_ask_model = true
+tracker_ask_after_s = 1.5
+tracker_recheck_s = 6.0

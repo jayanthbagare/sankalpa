@@ -79,7 +79,7 @@ GUIDE_HINT = (
     "circle, highlight or show where something is, you must draw it: a bounding box is highlight X Y W H with "
     "the top-left corner and the size in screenshot pixels, tight around the thing itself. Do not also put a "
     "point on something you boxed: it covers it. Never say you drew "
-    "something without a highlight, circle, arrow or point line. If the thing is not visible, say so and draw nothing.)"
+    "something without a highlight, circle, arrow or point line. If the thing is not visible, say so and draw nothing. You cannot follow a moving thing yourself, but this computer can: if asked to track or follow something, box it once and tell the user to say \"Sankalpa, track the <thing>\" for a box that follows it.)"
 )
 TOAST_BIN = PROJECT_DIR / "bin" / "sankalpa-toast"
 CONFIG_PATH = PROJECT_DIR / "config" / "listener.toml"

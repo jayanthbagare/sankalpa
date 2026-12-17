@@ -18,6 +18,14 @@ Once something is found it grabs only a window around it, which is faster
 and sees small things better; when it is lost it looks at the whole screen
 again. Settings are in config/listener.toml (`tracker_*`).
 
+The detector does not know every thing (a thin pen on a desk, say). When it
+finds nothing for `tracker_ask_after_s` seconds, Sankalpa's own model (the
+one in config/config.toml) is asked once where the thing is, in a screenshot,
+and a small visual tracker (OpenCV's ViT tracker) follows that spot from then
+on, many times a second. The model is asked again every `tracker_recheck_s`
+seconds to put the box right or to say the thing is gone. `tracker_ask_model
+= false` keeps every screenshot on this computer.
+
 The parts that need no model (parsing a request, the search window, box
 smoothing, the PPM reader) are pure functions, tested in tests/test_tracker.py.
 """
@@ -62,6 +70,10 @@ class Settings:
     timeout_s: float = 300.0
     idle_exit_s: float = 1800.0
     max_boxes: int = 6
+    # Ask the model in config/config.toml when the detector finds nothing.
+    ask_model: bool = True
+    ask_after_s: float = 1.5
+    recheck_s: float = 6.0
 
 
 def load_settings(path: Path = CONFIG_PATH) -> Settings:
@@ -83,7 +95,8 @@ def load_settings(path: Path = CONFIG_PATH) -> Settings:
 
 TRACK_RE = re.compile(
     r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|just\s+|now\s+|start\s+)*"
-    r"(?:track|tracking|follow|following|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]|lock\s+on(?:to)?)\b[\s,:]*(.*)$",
+    r"(?:track|tracking|follow(?:ing)?(?!\s+(?:up|along|through|suit)\b)|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]"
+    r"|lock\s+on(?:to)?)\b[\s,:]*(.*)$",
     re.IGNORECASE,
 )
 STOP_RE = re.compile(
@@ -108,18 +121,34 @@ NOT_A_THING_RE = re.compile(
 ARTICLE_RE = re.compile(r"^(?:the|a|an|my|this|that|these|those|some|all\s+the|all|every|any)\s+", re.IGNORECASE)
 
 
-def parse_request(text: str) -> tuple[str, list[str]] | None:
-    """A spoken tracking request: ("stop", []) or ("track", [names]). None
-    when `text` is not about tracking, or names nothing to track."""
-    s = " ".join((text or "").strip().strip(".!?").split())
-    if not s:
-        return None
-    if STOP_RE.search(s):
-        return ("stop", [])
-    m = TRACK_RE.match(s)
-    if not m:
-        return None
-    rest = m.group(1).strip(" .,!?")
+# The verb anywhere in the sentence ("if there's a pen, track it", "... and
+# start tracking it"), but not the noun ("the race track").
+VERB_RE = re.compile(
+    r"(?<!\bthe )(?<!\ba )(?<!\brace )(?<!\bsound )(?<!\bthis )(?<!\bthat )"
+    r"\b(?:track|tracking|follow(?:ing)?(?=\s+(?:it|them|that)\b)|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]"
+    r"|lock\s+on(?:to)?)\b[\s,:]*(.*)$",
+    re.IGNORECASE,
+)
+# What "it" is, said earlier: "if there's a blue pen ...", "do you see the
+# cup ...", "draw a box around the pen and ...".
+ANTECEDENT_RE = re.compile(
+    r"\b(?:there(?:'s|\s+is|\s+are)|(?:you\s+)?(?:can\s+)?see|find|spot|look\s+for|locate|around|on)\s+(.+)$",
+    re.IGNORECASE,
+)
+CLAUSE_END_RE = re.compile(
+    r"\s*(?:,|\b(?:then|track|tracking|follow|draw|start|begin|show|put|mark|box|highlight|outline|keep|please|if\s+so)\b).*$", re.IGNORECASE
+)
+# "a blue pen and the video stream" is a misheard "in the video stream".
+WHERE_MID_RE = re.compile(
+    r"\s+(?:in|on|from|inside|within|at|and)\s+(?:the|my|this|that)\s+"
+    r"(?:live\s+)?(?:video\s+stream|video\s+feed|video|stream|screen|camera|webcam|picture|frame|window|display|feed|image)\b",
+    re.IGNORECASE,
+)
+
+
+def names_in(rest: str) -> list[str]:
+    """The things named in a phrase: "the red pen, my phone and a book"."""
+    rest = WHERE_MID_RE.sub("", rest).strip(" .,!?")
     # "…on the screen, please" can stack: peel from the end until stable.
     while True:
         peeled = WHERE_RE.sub("", rest).strip(" .,!?")
@@ -135,13 +164,32 @@ def parse_request(text: str) -> tuple[str, list[str]] | None:
                 break
             name = stripped
         name = name.lower()
-        # "... and draw a box around it", "... and the video stream" (a misheard
-        # "in the video stream") name nothing to look for.
-        if NOT_A_THING_RE.match(name):
+        # "... and draw a box around it" names nothing to look for.
+        if NOT_A_THING_RE.match(name) or len(name.split()) > 4:
             continue
         if name and name not in names:
             names.append(name)
-    return ("track", names[:8]) if names else None
+    return names[:8]
+
+
+def parse_request(text: str) -> tuple[str, list[str]] | None:
+    """A spoken tracking request: ("stop", []) or ("track", [names]). None
+    when `text` is not about tracking, or names nothing to track."""
+    s = " ".join((text or "").strip().strip(".!?").split())
+    if not s:
+        return None
+    if STOP_RE.search(s):
+        return ("stop", [])
+    m = TRACK_RE.match(s) or VERB_RE.search(s)
+    if not m:
+        return None
+    names = names_in(m.group(1))
+    if not names:
+        # "track it": what it is was said before the verb.
+        before = ANTECEDENT_RE.search(s[: m.start(1)])
+        if before:
+            names = names_in(re.sub(r"\s+and\s*$", "", CLAUSE_END_RE.sub("", before.group(1))))
+    return ("track", names) if names else None
 
 
 def parse_ppm(data: bytes) -> tuple[int, int, memoryview]:
@@ -222,6 +270,95 @@ def overlay_message(tracks: list[tuple[str, Box]]) -> str:
         for label, b in tracks
     ]
     return json.dumps({"shape": "tracks", "boxes": boxes}) + "\n"
+
+
+# ------------------------------------------------------------------ asking the model
+
+VITTRACK_URL = (
+    "https://github.com/opencv/opencv_zoo/raw/main/models/object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx"
+)
+FREEFALL_CONFIG = PROJECT_DIR / "config" / "config.toml"
+LOCATE_PROMPT = (
+    "This is a screenshot, {w}x{h} pixels. Find each of these things in it: {names}. "
+    "Look inside video and camera pictures on the screen too. Answer with JSON only, no other text: "
+    '[{{"name": "<one of the names, as given>", "x": <left>, "y": <top>, "w": <width>, "h": <height>}}] '
+    "in pixels of this image, each box tight around the whole thing itself. Leave out a thing that is not "
+    "clearly visible; answer [] when none is. Orange frames with a name tag are drawn by a tracking tool: "
+    "they are not the thing, and may be in the wrong place."
+)
+
+
+def model_endpoint(path: Path = FREEFALL_CONFIG) -> tuple[str, str, str] | None:
+    """(url, model, key) of Sankalpa's model, when it is an OpenAI-compatible one."""
+    try:
+        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+        kind, _, model = str(cfg.get("provider", "")).partition(":")
+        base = cfg.get("base_urls", {}).get(kind)
+        key = os.environ.get(cfg.get("keys", {}).get(kind, ""), "")
+        if kind != "openai-compatible" or not (model and base and key):
+            return None
+        return base.rstrip("/") + "/chat/completions", model, key
+    except Exception:
+        return None
+
+
+def parse_boxes(reply: str, names: list[str], width: int, height: int) -> list[tuple[str, Box]]:
+    """The model's answer as boxes inside the image; anything else is dropped."""
+    m = re.search(r"\[.*\]", reply or "", re.DOTALL)
+    if not m:
+        return []
+    try:
+        items = json.loads(m.group(0))
+    except ValueError:
+        return []
+    out: list[tuple[str, Box]] = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            name = str(item["name"]).strip().lower()
+            x, y, w, h = (float(item[k]) for k in "xywh")
+        except (KeyError, TypeError, ValueError):
+            continue
+        if name not in names:
+            if len(names) != 1:
+                continue
+            name = names[0]
+        x, y = max(0.0, x), max(0.0, y)
+        w, h = min(w, width - x), min(h, height - y)
+        if w >= 3 and h >= 3:
+            out.append((name, (x, y, w, h)))
+    return out
+
+
+def ask_model(jpeg: bytes, width: int, height: int, names: list[str], timeout: float = 20.0) -> list[tuple[str, Box]]:
+    import base64
+    import urllib.request
+
+    endpoint = model_endpoint()
+    if endpoint is None:
+        raise RuntimeError("no OpenAI-compatible model with a key in config/config.toml")
+    url, model, key = endpoint
+    body = {
+        "model": model,
+        "max_tokens": 1024,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": LOCATE_PROMPT.format(w=width, h=height, names=", ".join(names))},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()},
+                    },
+                ],
+            }
+        ],
+    }
+    req = urllib.request.Request(
+        url, json.dumps(body).encode(), {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        reply = json.load(response)["choices"][0]["message"].get("content") or ""
+    return parse_boxes(reply, names, width, height)
 
 
 # ------------------------------------------------------------------ the daemon
@@ -378,6 +515,167 @@ class Tracker:
             found.append((label, (region[0] + x1 * kx, region[1] + y1 * ky, (x2 - x1) * kx, (y2 - y1) * ky)))
         return found
 
+    # -- the model finds it, a visual tracker follows it
+
+    def grab_jpeg(self, region: Box, scale: float = 1.0) -> tuple[bytes, int, int]:
+        x, y, w, h = (int(round(v)) for v in region)
+        cmd = ["grim", "-t", "jpeg", "-q", "80", "-g", f"{x},{y} {w}x{h}"]
+        if scale != 1.0:
+            cmd += ["-s", f"{scale:.4f}"]
+        jpeg = subprocess.run([*cmd, "-"], capture_output=True, timeout=5).stdout
+        if not jpeg:
+            raise RuntimeError("grim gave no picture")
+        return jpeg, max(1, round(w * scale)), max(1, round(h * scale))
+
+    def locate(self, screen: Box, names: list[str]) -> list[tuple[str, Box]]:
+        """Where the model sees the things on the whole screen (sent at a
+        reduced size), in global points."""
+        scale = min(1.0, 1280.0 / screen[2])
+        jpeg, w, h = self.grab_jpeg(screen, scale)
+        return [
+            (name, (screen[0] + b[0] / scale, screen[1] + b[1] / scale, b[2] / scale, b[3] / scale))
+            for name, b in ask_model(jpeg, w, h, names)
+        ]
+
+    def look_closely(self, screen: Box, name: str, box: Box) -> Box | None:
+        """The model's box for one thing in a full-size picture of the place
+        it should be: tighter than `locate`'s. None: it is not there."""
+        side = min(max(384.0, 3 * max(box[2], box[3])), 1024.0)
+        close = search_window([box], screen, margin=0.0, least=side)
+        jpeg, w, h = self.grab_jpeg(close)
+        again = ask_model(jpeg, w, h, [name])
+        if not again:
+            return None
+        b = again[0][1]
+        return (close[0] + b[0] * close[2] / w, close[1] + b[1] * close[3] / h, b[2] * close[2] / w, b[3] * close[3] / h)
+
+    def follow_visual(self, generation: int, screen: Box, seeds: list[tuple[str, Box]]) -> None:
+        """Follow what the model found with a visual tracker, until it is
+        lost, the request changes or the time is up."""
+        import cv2
+        import numpy as np
+
+        net = MODELS_DIR / "vittrack.onnx"
+        if not net.is_file():
+            import urllib.request
+
+            urllib.request.urlretrieve(VITTRACK_URL, net)
+        params = cv2.TrackerVit_Params()
+        params.net = str(net)
+        names = list(self.names)
+
+        def start(name: str, box: Box) -> dict:
+            region = search_window([box], screen, margin=1.5, least=320.0)
+            image = np.ascontiguousarray(self.grab(region))
+            kx, ky = image.shape[1] / region[2], image.shape[0] / region[3]
+            tracker = cv2.TrackerVit_create(params)
+            tracker.init(
+                image,
+                (
+                    int((box[0] - region[0]) * kx),
+                    int((box[1] - region[1]) * ky),
+                    max(4, int(box[2] * kx)),
+                    max(4, int(box[3] * ky)),
+                ),
+            )
+            return {"name": name, "box": box, "region": region, "tracker": tracker, "misses": 0, "absent": 0, "score": 1.0}
+
+        items = [start(name, box) for name, box in seeds]
+        # The first box comes from a small picture of the whole screen: a
+        # close look right away makes it tight.
+        checked = time.monotonic() - self.settings.recheck_s
+        answer: list = []  # the re-check thread's result, when it has one
+        checking = False
+        noted = 0.0
+
+        def recheck(now: list[tuple[str, Box]]) -> None:
+            try:
+                seen = [(name, self.look_closely(screen, name, box)) for name, box in now]
+                if len(now) < len(names) or any(box is None for _, box in seen):
+                    # Something is not where it was: look at the whole screen.
+                    seen = self.locate(screen, names)
+                answer.append((seen, dict(now)))
+            except Exception as exc:
+                log(f"re-check failed: {type(exc).__name__}: {exc}")
+                answer.append(None)
+
+        while items and self.active and generation == self.generation:
+            if time.monotonic() - self.started > self.settings.timeout_s:
+                return
+            t0 = time.perf_counter()
+            for it in items:
+                region = it["region"]
+                image = np.ascontiguousarray(self.grab(region))
+                ok, b = it["tracker"].update(image)
+                it["score"] = float(it["tracker"].getTrackingScore())
+                if not ok or it["score"] < 0.3:
+                    it["misses"] += 1
+                    continue
+                it["misses"] = 0
+                kx, ky = region[2] / image.shape[1], region[3] / image.shape[0]
+                box = (region[0] + b[0] * kx, region[1] + b[1] * ky, b[2] * kx, b[3] * ky)
+                it["box"] = box
+                # Near the edge of what is being watched: watch around it anew.
+                edge_x, edge_y = 0.15 * region[2], 0.15 * region[3]
+                inside = (
+                    box[0] - region[0] > edge_x or region[0] <= screen[0],
+                    box[1] - region[1] > edge_y or region[1] <= screen[1],
+                    region[0] + region[2] - box[0] - box[2] > edge_x or region[0] + region[2] >= screen[0] + screen[2],
+                    region[1] + region[3] - box[1] - box[3] > edge_y or region[1] + region[3] >= screen[1] + screen[3],
+                )
+                if not all(inside):
+                    it.update(start(it["name"], box))
+            if answer:
+                result, checking = answer.pop(), False
+                checked = time.monotonic()
+                if result is not None:
+                    seen, pictured = dict(result[0]), result[1]
+                    for it in list(items):
+                        there = seen.pop(it["name"], None)
+                        if there is None:
+                            it["absent"] += 1
+                            if it["absent"] >= 2:
+                                log(f"the model no longer sees {it['name']!r}")
+                                items.remove(it)
+                            continue
+                        it["absent"] = 0
+                        # The answer is about a picture taken seconds ago, and
+                        # the thing has moved since: what counts is how far
+                        # the model's box was from the tracker's box then.
+                        then = pictured.get(it["name"])
+                        if it["misses"] or then is None:
+                            log(f"the model found {it['name']!r} again at {[round(v) for v in there]}")
+                            it.update(start(it["name"], there))
+                        elif iou(then, there) < 0.6:
+                            box = it["box"]
+                            cx = box[0] + box[2] / 2 + (there[0] + there[2] / 2) - (then[0] + then[2] / 2)
+                            cy = box[1] + box[3] / 2 + (there[1] + there[3] / 2) - (then[1] + then[3] / 2)
+                            fixed = (cx - there[2] / 2, cy - there[3] / 2, there[2], there[3])
+                            log(f"the model put {it['name']!r} right: {[round(v) for v in box]} -> {[round(v) for v in fixed]}")
+                            it.update(start(it["name"], fixed))
+                    for name, there in seen.items():  # something that came into view
+                        items.append(start(name, there))
+            elif not checking and time.monotonic() - checked > self.settings.recheck_s:
+                checking = True
+                now = [(it["name"], it["box"]) for it in items]
+                threading.Thread(target=recheck, args=(now,), daemon=True).start()
+            items = [it for it in items if it["misses"] < 10]
+            # The frame is drawn a little outside the thing, so that the
+            # visual tracker does not learn the frame itself.
+            self.show([(it["name"], (it["box"][0] - 5, it["box"][1] - 5, it["box"][2] + 10, it["box"][3] + 10)) for it in items if not it["misses"]])
+            self.found = len(items)
+            dt = time.perf_counter() - t0
+            self.fps = 0.8 * self.fps + 0.2 * (1.0 / dt)
+            if time.monotonic() - noted > 2.0:
+                noted = time.monotonic()
+                state = [(it["name"], [round(v) for v in it["box"]], round(it["score"], 2)) for it in items]
+                log(f"following by sight {self.fps:.1f}/s {state}")
+            if dt < 0.03:
+                time.sleep(0.03 - dt)
+        if generation == self.generation and self.active:
+            self.show([])
+            log("lost by sight: searching again")
+
     def run(self) -> None:
         self.load()
         tracks: list[tuple[str, Box]] = []
@@ -385,6 +683,7 @@ class Tracker:
         noted = 0.0
         windows: list[Box] = []
         generation = -1
+        searching_since = asked = 0.0
         screen: Box = (0.0, 0.0, 1920.0, 1080.0)
         while True:
             if not self.active:
@@ -397,6 +696,7 @@ class Tracker:
             if generation != self.generation:
                 generation = self.generation
                 tracks, misses, turn, noted = [], 0, 0, 0.0
+                searching_since, asked = time.monotonic(), 0.0
                 try:
                     _, screen = focused_monitor()
                 except Exception as exc:
@@ -429,6 +729,7 @@ class Tracker:
             if found:
                 tracks = smooth(tracks, found)
                 misses = 0
+                searching_since = time.monotonic()
                 self.show(tracks)
             else:
                 misses += 1
@@ -438,6 +739,24 @@ class Tracker:
             self.found = len(found)
             dt = time.perf_counter() - t0
             self.fps = 0.8 * self.fps + 0.2 * (1.0 / dt) if self.fps else 1.0 / dt
+            now = time.monotonic()
+            if (
+                not tracks
+                and self.settings.ask_model
+                and now - searching_since > self.settings.ask_after_s
+                and now - asked > self.settings.recheck_s
+            ):
+                # The detector does not know this thing: ask Sankalpa's model.
+                try:
+                    t1 = time.perf_counter()
+                    seeds = self.locate(screen, list(self.names))
+                    log(f"the model answered in {time.perf_counter() - t1:.1f}s: {[(n, [round(v) for v in b]) for n, b in seeds]}")
+                    if seeds and generation == self.generation:
+                        self.follow_visual(generation, screen, seeds)
+                        searching_since = time.monotonic()
+                except Exception as exc:
+                    log(f"asking the model failed: {type(exc).__name__}: {exc}")
+                asked = time.monotonic()
             if time.monotonic() - noted > 2.0:
                 noted = time.monotonic()
                 where = "following" if following else "searching"
