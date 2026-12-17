@@ -64,3 +64,14 @@ cooldown_s = 2.0
 # User feedback
 play_chime = true
 notify = true
+
+# Live object tracking ("track the pen", "stop tracking"): src/tracker.py, all local.
+tracker_confidence = 0.2
+# Detector input size while following something / while searching the whole
+# screen. Smaller is faster; larger sees smaller things.
+tracker_follow_size = 480
+tracker_search_size = 960
+# ... and while searching one window (the search goes window by window, then the screen).
+tracker_window_size = 640
+# Tracking ends by itself after this many seconds.
+tracker_timeout_s = 300.0

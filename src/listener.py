@@ -13,6 +13,7 @@ import argparse
 import collections
 import datetime
 import io
+import json
 import math
 import os
 import queue
@@ -41,6 +42,7 @@ FRAME_BYTES = FRAME_SAMPLES * 2
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = PROJECT_DIR / "config" / "listener.toml"
 FREEFALL_CLI = PROJECT_DIR / "bin" / "freefall-cli"
+TRACK_CLI = PROJECT_DIR / "bin" / "sankalpa-track"
 LISTENER_DIR = Path(__file__).resolve().parent
 
 CANCEL_WORDS = {
@@ -339,6 +341,39 @@ def play_chime(cfg: ListenerConfig, *, ready: bool = True) -> None:
     threading.Thread(target=_play, daemon=True).start()
 
 
+def dispatch_tracking(cfg: ListenerConfig, task_text: str) -> bool:
+    """"Track the pen" / "stop tracking": the local tracker (src/tracker.py)
+    answers these in well under a second; no model in the cloud is asked.
+    True when the request was one of them."""
+    try:
+        import tracker
+    except Exception as exc:
+        log(f"tracker unavailable: {exc}")
+        return False
+    parsed = tracker.parse_request(task_text)
+    if parsed is None:
+        return False
+    kind, names = parsed
+    kw_title = cfg.keyword.capitalize()
+    t0 = time.monotonic()
+    args = ["--stop"] if kind == "stop" else names
+    try:
+        out = subprocess.run([str(TRACK_CLI), *args], capture_output=True, text=True, timeout=240)
+        reply = json.loads(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else {}
+    except Exception as exc:
+        reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    took = time.monotonic() - t0
+    log(f"tracker {kind} {names} -> {reply} ({took:.2f}s)")
+    if not reply.get("ok"):
+        notify(cfg, f"{kw_title} · Tracking failed", str(reply.get("error", "see state/tracker.log")), "critical")
+    elif kind == "stop":
+        notify(cfg, f"{kw_title} · Tracking stopped")
+    else:
+        notify(cfg, f"{kw_title} · Tracking {', '.join(names)}", 'Say "stop tracking" to end')
+    play_chime(cfg, ready=False)
+    return True
+
+
 def dispatch_freefall(
     cfg: ListenerConfig,
     task_text: str,
@@ -347,6 +382,8 @@ def dispatch_freefall(
     raw_transcript: str = "",
 ) -> None:
     kw_title = cfg.keyword.capitalize()
+    if dispatch_tracking(cfg, task_text):
+        return
     mode = route_mode(cfg, task_text)
     as_guide_toast = mode == "guide"
     # Drive runs without a terminal too: a window opening over the screen
@@ -737,7 +774,10 @@ def main() -> int:
 
     cfg = load_config(args.config)
     if args.test_route is not None:
-        print(route_mode(cfg, args.test_route))
+        import tracker
+
+        parsed = tracker.parse_request(args.test_route)
+        print(f"track {parsed}" if parsed else route_mode(cfg, args.test_route))
         return 0
     if args.test_match is not None:
         kw_re = build_keyword_regex(cfg)
@@ -745,6 +785,9 @@ def main() -> int:
         print(f"keyword={cfg.keyword!r} triggered={triggered} command={cmd!r}")
         return 0 if triggered else 1
 
+    # Load the tracker's models now, so the first "track ..." is fast.
+    if TRACK_CLI.is_file() and (PROJECT_DIR / ".venv-track").is_dir():
+        subprocess.Popen([str(TRACK_CLI), "--warm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     listener = WakeListener(cfg)
     signal.signal(signal.SIGTERM, lambda *_: listener.stop())
     signal.signal(signal.SIGINT, lambda *_: listener.stop())

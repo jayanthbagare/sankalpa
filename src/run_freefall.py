@@ -47,8 +47,26 @@ DRIVE_HINT = (
     'To open an app, a home folder or a web page, write open "Name" (open "Firefox", open "Downloads", '
     'open "https://example.com"); it needs no keys. If open reports open_not_found, press super+space for the '
     "app launcher, type the name and press Return. Pressing super alone does nothing here. "
-    "Windows are tiled; there is no taskbar and there are no desktop icons.)"
+    "Windows are tiled; there is no taskbar and there are no desktop icons. "
+    'A web page: open "https://..." puts it in a new tab of the browser, which is all that "open X in a tab" needs; '
+    "do not type addresses yourself. "
+    "Keys and typed text go to the focused window, and that is often NOT the window you mean: before any key or text, "
+    "click once inside the window it is for (a click focuses the window).{focus})"
 )
+
+
+def focus_note() -> str:
+    """Which window has the keyboard as the run starts, for the model."""
+    try:
+        out = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=2).stdout
+        w = json.loads(out)
+        name = str(w.get("class") or "").replace('"', "")[:40]
+        if not name:
+            return ""
+        x, y = w["at"]
+        return f" Right now the keyboard is in the {name} window at the {'left' if x < 1000 else 'right'} of the screen."
+    except Exception:
+        return ""
 # Freefall's safety check asks before some actions; this dialog puts the
 # question to the user (Enter allows, Esc denies).
 CONFIRM_BIN = PROJECT_DIR / "bin" / "sankalpa-confirm"
@@ -181,7 +199,7 @@ def client_command(mode: str, argv: list[str], brain_url: str) -> list[str]:
             extra += ["--confirm-command", str(CONFIRM_BIN)]
         if "--text" in args and args.index("--text") + 1 < len(args):
             i = args.index("--text") + 1
-            args[i] = args[i] + DRIVE_HINT
+            args[i] = args[i] + DRIVE_HINT.replace("{focus}", focus_note())
     return [str(FORK_CLIENT), "--brain", brain_url, *extra, *args]
 
 

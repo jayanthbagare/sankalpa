@@ -1,8 +1,13 @@
 # FreeFall user config (~/.config/freefall/config.toml)
-# Uses OpenRouter via openai-compatible so models with mandatory reasoning
-# (like google/gemini-4-hydrogen) are not rejected by Freefall's OpenRouter
-# adapter sending reasoning={"enabled": false}.
-provider = "openai-compatible:google/gemini-4-hydrogen"
+# OpenRouter through the openai-compatible adapter (Freefall's own OpenRouter
+# adapter sends reasoning={"enabled": false}, which some models reject).
+#
+# The model that decides each step. Measured on one screenshot task, 2026-12-17:
+#   anthropic/claude-haiku-5.5    about 2 s, pixel-accurate boxes   <- in use
+#   google/gemini-4-hydrogen      about 9.5 s (was in use before)
+#   google/gemini-3.8-flash       13-23 s
+#   google/gemini-3.5-flash-lite  about 1.2 s, but answers in 0-1000 coordinates, not pixels
+provider = "openai-compatible:anthropic/claude-haiku-5.5"
 max_tokens = 8192
 # Sankalpa's client may use drive mode (the real pointer and keyboard). It
 # still has to ask for it on every run (--allow-drive).
