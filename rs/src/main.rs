@@ -3,9 +3,11 @@
 
 mod cli;
 mod config;
+mod enroll;
 mod focus;
 mod gui;
 mod history;
+mod instruments;
 mod listen;
 mod mic;
 mod paths;
@@ -30,6 +32,8 @@ const USAGE: &str = "usage: sankalpa <command>
   share-picker                                 Hyprland's screen-share picker (grants Freefall the screen)
   track [--source SRC] NAME... | --stop | --clear-focus | --status | --quit
                                                boxes that follow what you name (SRC: a camera, stream or video file)
+  enroll --name NAME [--alias A,B] [--expected N] [--kit KIT]
+                                               teach an instrument by showing it to the camera
   route TEXT                                   where a spoken request would go
   toast [--title T] [--duration S] [--opacity O] TEXT   show an answer
   confirm QUESTION SECONDS                     ask Allow / Deny; exit status 0 is allow
@@ -71,11 +75,19 @@ fn main() {
         Some("edit-config") => cli::edit_config(),
         Some("share-picker") => cli::share_picker(&args[1..]),
         Some("track") => track::main(&args[1..]),
+        Some("enroll") => enroll::main(&args[1..]),
         Some("route") => {
             let cfg = config::Config::load();
             let said = args[1..].join(" ");
             match track::parse(&said) {
-                Some(request) => println!("track {request:?}"),
+                Some(request) => {
+                    let message = request.message_with(&instruments::Registry::load());
+                    match message.get("instruments") {
+                        Some(ids) => println!("track {request:?} -> instruments {ids}"),
+                        None if matches!(request, track::Request::Correct(..)) => println!("track {request:?} -> {}", message["instrument"]),
+                        None => println!("track {request:?}"),
+                    }
+                }
                 None => println!("{}", text::Rules::new(&cfg).mode(&cfg, &said)),
             }
             0

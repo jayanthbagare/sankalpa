@@ -33,13 +33,25 @@ pub struct TrackBox {
     pub held: bool,
     /// Seen in this very frame; false for a box kept a moment for looks only.
     pub fresh: bool,
+    /// An enrolled instrument's track number ("correct number 3 to ...").
+    pub id: Option<u64>,
+    /// The look-alike verifier's word on it: "VERIFIED", "UNVERIFIED" or "".
+    pub status: String,
 }
 
 impl TrackBox {
     /// The name tag: the name, and what to check.
     pub fn tag(&self) -> String {
-        let mut tag = self.label.clone();
-        if self.verify {
+        let mut tag = match self.id {
+            Some(id) => format!("#{id} {}", self.label),
+            None => self.label.clone(),
+        };
+        if self.status == "UNVERIFIED" {
+            tag += " · UNVERIFIED";
+            if !self.candidates.is_empty() {
+                tag += &format!(" ({})", self.candidates.join(" / "));
+            }
+        } else if self.verify {
             tag += " · VERIFY";
             if !self.candidates.is_empty() {
                 tag += &format!(" ({})", self.candidates.join(" / "));
@@ -58,6 +70,9 @@ pub struct Hud {
     /// Things counted (seen steadily, never a lingering box).
     pub count: u64,
     pub verify: u64,
+    pub unverified: u64,
+    /// The enrolment's next step, while one runs.
+    pub enroll: String,
     /// None when hands are not watched.
     pub tray_clear: Option<bool>,
 }
@@ -69,10 +84,16 @@ impl Hud {
         if self.verify > 0 {
             parts.push(format!("{} TO VERIFY", self.verify));
         }
+        if self.unverified > 0 {
+            parts.push(format!("{} UNVERIFIED", self.unverified));
+        }
         match self.tray_clear {
             Some(true) => parts.push("TRAY CLEAR".into()),
             Some(false) => parts.push("HANDS IN FRAME".into()),
             None => {}
+        }
+        if !self.enroll.is_empty() {
+            parts.push(self.enroll.clone());
         }
         parts.join("  |  ")
     }
@@ -126,12 +147,16 @@ impl Drawing {
                             .unwrap_or_default(),
                         held: b.get("held").and_then(Value::as_str) == Some("HELD"),
                         fresh: b.get("fresh").and_then(Value::as_bool).unwrap_or(true),
+                        id: b.get("id").and_then(Value::as_u64),
+                        status: b.get("status").and_then(Value::as_str).unwrap_or_default().chars().take(12).collect(),
                     });
                 }
                 boxes.truncate(16);
                 let hud = d.get("hud").filter(|h| h.is_object()).map(|h| Hud {
                     count: h.get("count").and_then(Value::as_u64).unwrap_or(0),
                     verify: h.get("verify").and_then(Value::as_u64).unwrap_or(0),
+                    unverified: h.get("unverified").and_then(Value::as_u64).unwrap_or(0),
+                    enroll: h.get("enroll").and_then(Value::as_str).unwrap_or_default().chars().take(120).collect(),
                     tray_clear: h.get("tray_clear").and_then(Value::as_bool),
                 });
                 Drawing::Tracks(boxes, hud)
@@ -207,6 +232,8 @@ mod tests {
             candidates: vec![],
             held: false,
             fresh: true,
+            id: None,
+            status: String::new(),
         };
         let tracks = Drawing::parse(r#"{"shape":"tracks","boxes":[{"x":1,"y":2,"w":3,"h":4,"label":"pen"}]}"#);
         assert_eq!(tracks, Some(Drawing::Tracks(vec![pen.clone()], None)));
@@ -218,7 +245,13 @@ mod tests {
         assert_eq!(boxes, vec![want]);
         assert_eq!(boxes[0].tag(), "pen · VERIFY (pencil) · HELD");
         assert_eq!(hud.text(), "1 OBJECT  |  1 TO VERIFY  |  HANDS IN FRAME");
-        assert_eq!(Hud { count: 3, verify: 0, tray_clear: Some(true) }.text(), "3 OBJECTS  |  TRAY CLEAR");
+        let hud = Hud { count: 3, verify: 0, unverified: 0, enroll: String::new(), tray_clear: Some(true) };
+        assert_eq!(hud.text(), "3 OBJECTS  |  TRAY CLEAR");
+        // An enrolled instrument the verifier is not sure of, and an enrolment under way.
+        let line = r#"{"shape":"tracks","boxes":[{"x":1,"y":2,"w":3,"h":4,"label":"DeBakey forceps","id":7,"status":"UNVERIFIED","verify":true,"candidates":["Adson forceps?"]}],"hud":{"count":1,"unverified":1,"enroll":"View 2/4 taken","tray_clear":true}}"#;
+        let Some(Drawing::Tracks(boxes, Some(hud))) = Drawing::parse(line) else { panic!("{line}") };
+        assert_eq!(boxes[0].tag(), "#7 DeBakey forceps · UNVERIFIED (Adson forceps?)");
+        assert_eq!(hud.text(), "1 OBJECT  |  1 UNVERIFIED  |  TRAY CLEAR  |  View 2/4 taken");
         for junk in ["", "junk", "[]", r#"{"shape":"rect","x":1}"#, r#"{"shape":"star"}"#, r#"{"shape":"circle","x":"a","y":1,"r":2}"#] {
             assert_eq!(Drawing::parse(junk), None, "{junk}");
         }
