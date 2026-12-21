@@ -28,7 +28,8 @@ const USAGE: &str = "usage: sankalpa <command>
   history [--json]                             the last five requests
   toggle-listener | edit-config                switch the listener on or off; open its settings
   share-picker                                 Hyprland's screen-share picker (grants Freefall the screen)
-  track NAME... | --stop | --status | --quit    boxes that follow what you name
+  track [--source SRC] NAME... | --stop | --clear-focus | --status | --quit
+                                               boxes that follow what you name (SRC: a camera, stream or video file)
   route TEXT                                   where a spoken request would go
   toast [--title T] [--duration S] [--opacity O] TEXT   show an answer
   confirm QUESTION SECONDS                     ask Allow / Deny; exit status 0 is allow
@@ -91,6 +92,7 @@ fn main() {
             if question.is_empty() {
                 1
             } else {
+                eprintln!("confirm: asking {question:?} for {seconds:.0} s");
                 gui::confirm(question, seconds)
             }
         }

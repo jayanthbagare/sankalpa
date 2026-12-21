@@ -1,6 +1,7 @@
 //! `sankalpa run --mode MODE --text TEXT`: one request, start to end.
 //!
-//! 1. The local Freefall brain is started for this run when none listens.
+//! 1. The local Freefall brain is started detached when none listens, and
+//!    left running so the next request reuses it (no start-up cost).
 //! 2. The client talks to the brain through a loopback proxy that holds the
 //!    brain's first answer back for 0.7 s, so that the first screen frame is
 //!    a real one (PipeWire delivers it a moment after the share starts).
@@ -158,6 +159,36 @@ pub fn brain_command() -> Vec<String> {
             .to_vec();
     }
     vec![paths::freefall_appimage().to_string_lossy().into_owned(), "brain".into()]
+}
+
+/// The detached brain's start-up notes: read back for the request record,
+/// since a reused brain's notes are not printed again.
+fn brain_log_path() -> PathBuf {
+    paths::state_dir().join("brain.log")
+}
+
+/// Start the brain detached (its own process group, output to brain.log) so
+/// it keeps listening after this run ends and the next request reuses it:
+/// starting a fresh brain for every request costs a second or more.
+fn start_brain() -> std::io::Result<()> {
+    std::fs::create_dir_all(paths::state_dir())?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(brain_log_path())?;
+    let cmd = brain_command();
+    let mut command = Command::new(&cmd[0]);
+    command
+        .args(&cmd[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
+    crate::proc::detach(&mut command);
+    command.spawn().map(|_| ())
+}
+
+/// The model the running brain chose, from the last `(provider=...)`
+/// start-up line in brain.log, for the record of a run that reused it.
+fn model_from_log() -> Option<String> {
+    let text = std::fs::read_to_string(brain_log_path()).ok()?;
+    Regex::new(r"\(provider=([^\s)]+)").ok()?.captures_iter(&text).last().map(|m| m[1].to_string())
 }
 
 pub fn port_open(port: u16) -> bool {
@@ -396,28 +427,32 @@ pub fn main(args: &[String]) -> i32 {
         }
     });
 
-    let mut brain: Option<Child> = None;
     let code = (|| -> Result<i32, String> {
         if !port_open(BRAIN_PORT) {
-            let mut child = spawn(&brain_command()).map_err(|err| format!("the Freefall brain did not start: {err}"))?;
-            // The brain's notes are shown, not recorded line by line.
-            pump(child.stdout.take().unwrap(), run.clone(), false, true);
-            pump(child.stderr.take().unwrap(), run.clone(), false, true);
+            // The brain is started detached and left running, so the next
+            // request reuses it instead of paying its start-up again.
+            start_brain().map_err(|err| format!("the Freefall brain did not start: {err}"))?;
             let mut up = false;
             for _ in 0..100 {
                 if port_open(BRAIN_PORT) {
                     up = true;
                     break;
                 }
-                if let Ok(Some(_)) = child.try_wait() {
-                    brain = Some(child);
-                    return Err("Freefall brain exited before listening".into());
-                }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            brain = Some(child);
             if !up {
-                return Err("Freefall brain did not start in time".into());
+                return Err(format!("Freefall brain did not start in time (see {})", brain_log_path().display()));
+            }
+        }
+        // A reused brain does not print its start-up notes again; keep which
+        // model it chose in this run's record from its log.
+        {
+            let mut run = run.lock().unwrap();
+            if run.record.model.is_empty() {
+                if let Some(model) = model_from_log() {
+                    run.record.model = model;
+                    run.flush("running");
+                }
             }
         }
         let port = start_proxy().map_err(|err| format!("the proxy did not start: {err}"))?;
@@ -449,9 +484,7 @@ pub fn main(args: &[String]) -> i32 {
         result
     })();
 
-    if let Some(mut child) = brain {
-        crate::proc::terminate(&mut child);
-    }
+    // The brain is left running (detached) so the next request reuses it.
     let mut run = run.lock().unwrap();
     let code = match code {
         Ok(code) => code,

@@ -26,6 +26,56 @@ pub struct TrackBox {
     pub w: f64,
     pub h: f64,
     pub label: String,
+    /// Another name scored nearly as high on this box: a person should look.
+    pub verify: bool,
+    pub candidates: Vec<String>,
+    /// A hand is on it.
+    pub held: bool,
+    /// Seen in this very frame; false for a box kept a moment for looks only.
+    pub fresh: bool,
+}
+
+impl TrackBox {
+    /// The name tag: the name, and what to check.
+    pub fn tag(&self) -> String {
+        let mut tag = self.label.clone();
+        if self.verify {
+            tag += " · VERIFY";
+            if !self.candidates.is_empty() {
+                tag += &format!(" ({})", self.candidates.join(" / "));
+            }
+        }
+        if self.held {
+            tag += " · HELD";
+        }
+        tag
+    }
+}
+
+/// The tracker's tally, sent with its boxes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hud {
+    /// Things counted (seen steadily, never a lingering box).
+    pub count: u64,
+    pub verify: u64,
+    /// None when hands are not watched.
+    pub tray_clear: Option<bool>,
+}
+
+impl Hud {
+    /// The HUD line (src/tracker.py's `hud_text` says it the same way).
+    pub fn text(&self) -> String {
+        let mut parts = vec![format!("{} OBJECT{}", self.count, if self.count == 1 { "" } else { "S" })];
+        if self.verify > 0 {
+            parts.push(format!("{} TO VERIFY", self.verify));
+        }
+        match self.tray_clear {
+            Some(true) => parts.push("TRAY CLEAR".into()),
+            Some(false) => parts.push("HANDS IN FRAME".into()),
+            None => {}
+        }
+        parts.join("  |  ")
+    }
 }
 
 /// One line of the overlay's input, in global screen points.
@@ -36,8 +86,8 @@ pub enum Drawing {
     Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
     Point { x: f64, y: f64, label: String },
     Clear,
-    /// The live tracker's boxes: each set replaces the last.
-    Tracks(Vec<TrackBox>),
+    /// The live tracker's boxes, and its tally when it sends one: each set replaces the last.
+    Tracks(Vec<TrackBox>, Option<Hud>),
 }
 
 fn number(d: &Value, key: &str) -> Option<f64> {
@@ -68,10 +118,23 @@ impl Drawing {
                         w: number(b, "w")?,
                         h: number(b, "h")?,
                         label: label(b, 40),
+                        verify: b.get("verify").and_then(Value::as_bool).unwrap_or(false),
+                        candidates: b
+                            .get("candidates")
+                            .and_then(Value::as_array)
+                            .map(|c| c.iter().filter_map(Value::as_str).take(3).map(|s| s.chars().take(30).collect()).collect())
+                            .unwrap_or_default(),
+                        held: b.get("held").and_then(Value::as_str) == Some("HELD"),
+                        fresh: b.get("fresh").and_then(Value::as_bool).unwrap_or(true),
                     });
                 }
                 boxes.truncate(16);
-                Drawing::Tracks(boxes)
+                let hud = d.get("hud").filter(|h| h.is_object()).map(|h| Hud {
+                    count: h.get("count").and_then(Value::as_u64).unwrap_or(0),
+                    verify: h.get("verify").and_then(Value::as_u64).unwrap_or(0),
+                    tray_clear: h.get("tray_clear").and_then(Value::as_bool),
+                });
+                Drawing::Tracks(boxes, hud)
             }
             _ => return None,
         })
@@ -134,9 +197,28 @@ mod tests {
             Some(Drawing::Point { x: 1.0, y: 2.0, label: "Save".into() })
         );
         assert_eq!(Drawing::parse(r#"{"shape":"clear"}"#), Some(Drawing::Clear));
+        let pen = TrackBox {
+            x: 1.0,
+            y: 2.0,
+            w: 3.0,
+            h: 4.0,
+            label: "pen".into(),
+            verify: false,
+            candidates: vec![],
+            held: false,
+            fresh: true,
+        };
         let tracks = Drawing::parse(r#"{"shape":"tracks","boxes":[{"x":1,"y":2,"w":3,"h":4,"label":"pen"}]}"#);
-        assert_eq!(tracks, Some(Drawing::Tracks(vec![TrackBox { x: 1.0, y: 2.0, w: 3.0, h: 4.0, label: "pen".into() }])));
-        assert_eq!(Drawing::parse(r#"{"shape":"tracks"}"#), Some(Drawing::Tracks(vec![])));
+        assert_eq!(tracks, Some(Drawing::Tracks(vec![pen.clone()], None)));
+        assert_eq!(Drawing::parse(r#"{"shape":"tracks"}"#), Some(Drawing::Tracks(vec![], None)));
+        // The tracker's newer fields: VERIFY, HELD, a box kept for looks, the HUD.
+        let line = r#"{"shape":"tracks","boxes":[{"x":1,"y":2,"w":3,"h":4,"label":"pen","verify":true,"candidates":["pencil"],"held":"HELD","fresh":false}],"hud":{"count":1,"fresh":0,"verify":1,"tray_clear":false}}"#;
+        let Some(Drawing::Tracks(boxes, Some(hud))) = Drawing::parse(line) else { panic!("{line}") };
+        let want = TrackBox { verify: true, candidates: vec!["pencil".into()], held: true, fresh: false, ..pen };
+        assert_eq!(boxes, vec![want]);
+        assert_eq!(boxes[0].tag(), "pen · VERIFY (pencil) · HELD");
+        assert_eq!(hud.text(), "1 OBJECT  |  1 TO VERIFY  |  HANDS IN FRAME");
+        assert_eq!(Hud { count: 3, verify: 0, tray_clear: Some(true) }.text(), "3 OBJECTS  |  TRAY CLEAR");
         for junk in ["", "junk", "[]", r#"{"shape":"rect","x":1}"#, r#"{"shape":"star"}"#, r#"{"shape":"circle","x":"a","y":1,"r":2}"#] {
             assert_eq!(Drawing::parse(junk), None, "{junk}");
         }

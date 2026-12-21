@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::{Drawing, TrackBox, TRACKS_STALE_S};
+use super::{Drawing, Hud, TrackBox, TRACKS_STALE_S};
 use crate::win::wide;
 
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
@@ -35,6 +35,8 @@ const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
 /// The colour Windows makes transparent in the overlay.
 const KEY: COLORREF = rgb(1, 2, 3);
 const INK: COLORREF = rgb(255, 115, 13);
+/// A name to check (VERIFY), hands in the tray.
+const AMBER_INK: COLORREF = rgb(255, 191, 0);
 const DARK: COLORREF = rgb(20, 24, 31);
 const LIGHT: COLORREF = rgb(242, 242, 242);
 const TIMER: usize = 1;
@@ -278,6 +280,7 @@ struct Overlay {
     lines: Receiver<Option<String>>,
     shapes: Vec<(Instant, Drawing)>,
     tracks: Vec<TrackBox>,
+    hud: Option<Hud>,
     tracks_at: Instant,
     input_open: bool,
     origin: (i32, i32),
@@ -336,7 +339,7 @@ unsafe fn draw_overlay(dc: HDC, rect: &RECT, overlay: &Overlay) {
                     tag(dc, px + 22, (py - 14).max(2), label, 18, INK, rgb(13, 13, 13));
                 }
             }
-            Drawing::Clear | Drawing::Tracks(_) => {}
+            Drawing::Clear | Drawing::Tracks(..) => {}
         }
     }
     for b in &overlay.tracks {
@@ -344,11 +347,20 @@ unsafe fn draw_overlay(dc: HDC, rect: &RECT, overlay: &Overlay) {
         outline(dc, 3, || {
             Rectangle(dc, l, t, r, bottom);
         });
-        if !b.label.is_empty() {
-            // Above the box, never over the thing itself.
+        let text = b.tag();
+        if !text.is_empty() {
+            // Above the box, never over the thing itself; amber when it needs checking.
             let y = if t - 28 >= 0 { t - 28 } else { bottom + 6 };
-            tag(dc, l, y, &b.label, 16, INK, rgb(13, 13, 13));
+            tag(dc, l, y, &text, 16, if b.verify { AMBER_INK } else { INK }, rgb(13, 13, 13));
         }
+    }
+    if let Some(hud) = &overlay.hud {
+        let edge = match hud.tray_clear {
+            Some(true) => rgb(60, 200, 90),
+            Some(false) => AMBER_INK,
+            None => INK,
+        };
+        tag(dc, 24, 24, &hud.text(), 20, edge, rgb(13, 13, 13));
     }
 }
 
@@ -361,8 +373,9 @@ fn overlay_tick(overlay: &mut Overlay) -> (bool, bool) {
             continue;
         };
         match Drawing::parse(&line) {
-            Some(Drawing::Tracks(boxes)) => {
+            Some(Drawing::Tracks(boxes, hud)) => {
                 overlay.tracks = boxes;
+                overlay.hud = hud;
                 overlay.tracks_at = Instant::now();
             }
             Some(Drawing::Clear) => overlay.shapes.clear(),
@@ -375,11 +388,12 @@ fn overlay_tick(overlay: &mut Overlay) -> (bool, bool) {
     let ttl = overlay.ttl;
     overlay.shapes.retain(|(at, _)| at.elapsed().as_secs_f64() < ttl);
     dirty |= overlay.shapes.len() != before;
-    if !overlay.tracks.is_empty() && overlay.tracks_at.elapsed().as_secs_f64() > TRACKS_STALE_S {
+    if (!overlay.tracks.is_empty() || overlay.hud.is_some()) && overlay.tracks_at.elapsed().as_secs_f64() > TRACKS_STALE_S {
         overlay.tracks.clear();
+        overlay.hud = None;
         dirty = true;
     }
-    (dirty, overlay.shapes.is_empty() && overlay.tracks.is_empty() && !overlay.input_open)
+    (dirty, overlay.shapes.is_empty() && overlay.tracks.is_empty() && overlay.hud.is_none() && !overlay.input_open)
 }
 
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -448,6 +462,7 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
             lines,
             shapes: Vec::new(),
             tracks: Vec::new(),
+            hud: None,
             tracks_at: Instant::now(),
             input_open: true,
             origin,

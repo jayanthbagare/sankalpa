@@ -20,9 +20,30 @@ pub const WINDOWS_PORT: u16 = 47613;
 pub enum Request {
     Stop,
     Track(Vec<String>),
+    /// "Clear focus", "remove focus", "show all", "reset view": nothing is
+    /// singled out any more, said instead of clicking anything (sterile hands).
+    ClearFocus,
+}
+
+impl Request {
+    /// The message for the tracker daemon.
+    pub fn message(&self) -> Value {
+        match self {
+            Request::Stop => json!({"cmd": "stop"}),
+            Request::ClearFocus => json!({"cmd": "clear_focus"}),
+            Request::Track(names) => json!({"cmd": "track", "names": names}),
+        }
+    }
+
+    /// Whether the daemon is worth starting for it: stopping or clearing
+    /// what is not running needs nothing.
+    pub fn starts_daemon(&self) -> bool {
+        matches!(self, Request::Track(_))
+    }
 }
 
 struct Rules {
+    clear_focus: Regex,
     stop: Regex,
     at_start: Regex,
     verb: Regex,
@@ -46,6 +67,14 @@ fn rules() -> &'static Rules {
     RULES.get_or_init(|| {
         let re = |p: &str| Regex::new(&format!("(?i){p}")).expect("a tracking pattern");
         Rules {
+            // The whole request, so "show all my windows" still goes to Freefall.
+            clear_focus: re(concat!(
+                r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|ok(?:ay)?\s+|now\s+|just\s+)*",
+                r"(?:(?:clear|remove|drop|cancel|reset)\s+(?:the\s+|that\s+|this\s+)?focus",
+                r"|show\s+(?:me\s+)?(?:it\s+)?all|show\s+everything",
+                r"|reset\s+(?:the\s+)?(?:view|screen|display))",
+                r"(?:\s+please|\s+now)?$"
+            )),
             stop: re(concat!(
                 r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|just\s+)*",
                 r"(?:stop|end|cancel|quit|no\s+more)\s+(?:the\s+)?(?:track(?:ing|er)?|follow(?:ing)?)\b",
@@ -151,6 +180,9 @@ pub fn parse(text: &str) -> Option<Request> {
         return None;
     }
     let r = rules();
+    if r.clear_focus.is_match(&s) {
+        return Some(Request::ClearFocus);
+    }
     if r.stop.is_match(&s) {
         return Some(Request::Stop);
     }
@@ -231,22 +263,55 @@ pub fn send(message: &Value, start: bool) -> Value {
     }
 }
 
-/// `sankalpa track NAME... | --stop | --status | --warm | --quit | --parse TEXT`.
+/// The track message for `sankalpa track [--source SRC] NAME...`: SRC is a
+/// camera (/dev/video0), a stream URL or a video file, or "screen".
+pub fn track_message(args: &[String]) -> Value {
+    let mut names = Vec::new();
+    let mut source = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--source" && i + 1 < args.len() {
+            source = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        names.push(args[i].clone());
+        i += 1;
+    }
+    let mut message = json!({"cmd": "track", "names": names});
+    if let Some(source) = source {
+        message["source"] = json!(source);
+    }
+    message
+}
+
+const USAGE: &str = "usage: sankalpa track [--source SRC] NAME... | --stop | --clear-focus | --status | --warm | --quit | --parse TEXT
+  SRC: /dev/video0, a camera number, an rtsp:// URL or a video file (camera mode: nothing leaves the computer), or screen";
+
+/// `sankalpa track [--source SRC] NAME... | --stop | --clear-focus | --status | --warm | --quit | --parse TEXT`.
 pub fn main(args: &[String]) -> i32 {
     let reply = match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => {
-            println!("usage: sankalpa track NAME... | --stop | --status | --warm | --quit | --parse TEXT");
+            println!("{USAGE}");
             return if args.is_empty() { 2 } else { 0 };
         }
         Some("--parse") => {
             println!("{:?}", parse(&args[1..].join(" ")));
             return 0;
         }
-        Some("--stop") => send(&json!({"cmd": "stop"}), false),
+        Some("--stop") => send(&Request::Stop.message(), false),
+        Some("--clear-focus") => send(&Request::ClearFocus.message(), false),
         Some("--status") => send(&json!({"cmd": "status"}), false),
         Some("--quit") => send(&json!({"cmd": "quit"}), false),
         Some("--warm") => send(&json!({"cmd": "warm"}), true),
-        Some(_) => send(&json!({"cmd": "track", "names": args}), true),
+        Some(_) => {
+            let message = track_message(args);
+            if message["names"].as_array().is_none_or(Vec::is_empty) {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            send(&message, true)
+        }
     };
     println!("{reply}");
     if reply["ok"].as_bool() == Some(true) {
@@ -295,5 +360,58 @@ mod tests {
         for (text, want) in cases {
             assert_eq!(parse(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn hands_free_clear_focus() {
+        for said in [
+            "clear focus",
+            "Clear focus.",
+            "remove focus",
+            "remove the focus please",
+            "show all",
+            "Show all!",
+            "show me all",
+            "show everything",
+            "reset view",
+            "reset the view",
+            "please clear the focus",
+            "could you reset the view",
+            "okay show all",
+        ] {
+            assert_eq!(parse(said), Some(Request::ClearFocus), "{said}");
+        }
+        // Not a whole request to clear the focus: these go on as before.
+        for (said, want) in [
+            ("show all my windows", None),
+            ("show all open tabs in Firefox", None),
+            ("reset the view in Blender to the front", None),
+            ("focus on the pen", None),
+            ("track the pen and show all", track(&["pen"])),
+            ("stop tracking", Some(Request::Stop)),
+        ] {
+            assert_eq!(parse(said), want, "{said}");
+        }
+    }
+
+    #[test]
+    fn requests_become_daemon_messages() {
+        assert_eq!(Request::ClearFocus.message(), json!({"cmd": "clear_focus"}));
+        assert_eq!(Request::Stop.message(), json!({"cmd": "stop"}));
+        assert_eq!(Request::Track(vec!["pen".into()]).message(), json!({"cmd": "track", "names": ["pen"]}));
+        // Clearing or stopping never starts a daemon that is not running.
+        assert!(!Request::ClearFocus.starts_daemon() && !Request::Stop.starts_daemon());
+        assert!(Request::Track(vec![]).starts_daemon());
+    }
+
+    #[test]
+    fn a_camera_source_goes_with_the_request() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            track_message(&s(&["--source", "/dev/video0", "scalpel", "forceps"])),
+            json!({"cmd": "track", "names": ["scalpel", "forceps"], "source": "/dev/video0"})
+        );
+        assert_eq!(track_message(&s(&["pen"])), json!({"cmd": "track", "names": ["pen"]}));
+        assert_eq!(track_message(&s(&["--source", "rtsp://cam/1"])), json!({"cmd": "track", "names": [], "source": "rtsp://cam/1"}));
     }
 }

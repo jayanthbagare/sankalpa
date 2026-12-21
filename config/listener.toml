@@ -68,9 +68,12 @@ notify = true
 # Live object tracking ("track the pen", "stop tracking"): src/tracker.py, all local.
 tracker_confidence = 0.2
 # Detector input size while following something / while searching the whole
-# screen. Smaller is faster; larger sees smaller things.
+# screen. Smaller is faster (CPU cost grows about with the square of the
+# size); larger sees smaller things. The screen search stays at 640: each
+# window is also searched on its own at tracker_window_size, and the model
+# fallback finds what the detector misses.
 tracker_follow_size = 480
-tracker_search_size = 960
+tracker_search_size = 640
 # ... and while searching one window (the search goes window by window, then the screen).
 tracker_window_size = 640
 # Tracking ends by itself after this many seconds.
@@ -78,6 +81,41 @@ tracker_timeout_s = 300.0
 # When the detector finds nothing for this long, ask the model in config.toml
 # where the thing is (one screenshot goes to it), then follow that spot with a
 # local visual tracker; ask again every tracker_recheck_s to correct the box.
+# While the model keeps answering "not there", the wait doubles each time
+# (up to 16x) so an absent thing does not cost a request every few seconds.
 tracker_ask_model = true
 tracker_ask_after_s = 1.5
 tracker_recheck_s = 6.0
+
+# Where the tracker's frames come from: "" (the screen, grabbed with grim) or
+# a camera ("/dev/video0", "0"), an RTSP / HTTP URL or a video file. A camera
+# is "camera mode": shown in a local viewer window, and tracker_ask_model is
+# ignored there, so no frame ever leaves this computer. Per request:
+# `sankalpa track --source /dev/video0 scalpel forceps`.
+tracker_source = ""
+
+# Counting: one physical thing is one object. Boxes of different names that
+# overlap at least this much (IoU) are the same thing (class-agnostic NMS);
+# the best-scoring name wins.
+tracker_dedup_iou = 0.50
+# A name that lost on the same box but scored within this of the winner is
+# kept as an ambiguous candidate: the box is tagged VERIFY (amber) instead of
+# being counted twice.
+tracker_ambiguity_margin = 0.08
+# A thing is counted (stable_objects, the HUD's tally) once it was seen in at
+# least tracker_consensus_min_ratio of the frames of the last
+# tracker_consensus_window_s seconds, and no longer once it has gone unseen
+# for tracker_consensus_max_gap frames. Only fresh detections count: a box
+# left on screen a moment for looks never does.
+tracker_consensus_window_s = 1.5
+tracker_consensus_min_ratio = 0.70
+tracker_consensus_max_gap = 2
+
+# Hands: the detector also looks for hands. A counted thing under a hand is
+# HELD; the state changes only after tracker_hand_debounce_frames frames in a
+# row (or tracker_hand_debounce_s seconds). TRAY CLEAR shows once no hand has
+# been in view for tracker_tray_clear_s seconds; HANDS IN FRAME otherwise.
+tracker_watch_hands = true
+tracker_hand_debounce_frames = 5
+tracker_hand_debounce_s = 0.3
+tracker_tray_clear_s = 1.0

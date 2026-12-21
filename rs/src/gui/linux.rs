@@ -11,7 +11,7 @@ use gtk4::prelude::*;
 use gtk4::{cairo, gdk, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use super::{Drawing, TrackBox, INK, TRACKS_STALE_S};
+use super::{Drawing, Hud, TrackBox, INK, TRACKS_STALE_S};
 
 fn app() -> gtk4::Application {
     gtk4::Application::builder().flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build()
@@ -191,6 +191,9 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
             let hint = gtk4::Label::new(None);
             hint.add_css_class("sankalpa-confirm-hint");
             card.append(&hint);
+            let typing_hint = gtk4::Label::new(None);
+            typing_hint.add_css_class("sankalpa-confirm-hint");
+            card.append(&typing_hint);
             let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
             buttons.set_halign(gtk4::Align::Center);
             let deny = gtk4::Button::with_label("Deny (Esc)");
@@ -203,27 +206,46 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
 
             let answer = {
                 let (allowed, app) = (allowed.clone(), app.clone());
-                move |yes: bool| {
+                move |yes: bool, how: &str| {
+                    // In the listener's journal and the request log: who said what.
+                    eprintln!("confirm: {} ({how})", if yes { "allowed" } else { "denied" });
                     allowed.set(yes);
                     app.quit();
                 }
             };
+            // The dialog holds the keyboard: a button with the focus would
+            // be pressed by a space typed for some other window.
+            allow.set_focusable(false);
+            deny.set_focusable(false);
             allow.connect_clicked({
                 let answer = answer.clone();
-                move |_| answer(true)
+                move |_| answer(true, "Allow clicked")
             });
             deny.connect_clicked({
                 let answer = answer.clone();
-                move |_| answer(false)
+                move |_| answer(false, "Deny clicked")
             });
             let keys = gtk4::EventControllerKey::new();
+            // Only Enter and Esc answer. The dialog takes the keyboard while
+            // the user may be typing somewhere else: letters answer nothing
+            // (the "n" of a sentence once denied a request), and Enter does
+            // not count until a moment after the dialog appeared and after
+            // the last other key.
+            let quiet_since = Rc::new(Cell::new(Instant::now()));
             keys.connect_key_pressed({
-                let answer = answer.clone();
+                let (answer, quiet_since, typing) = (answer.clone(), quiet_since.clone(), typing_hint.clone());
                 move |_, key, _, _| {
                     match key {
-                        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::y | gdk::Key::Y => answer(true),
-                        gdk::Key::Escape | gdk::Key::n | gdk::Key::N => answer(false),
-                        _ => return glib::Propagation::Proceed,
+                        gdk::Key::Return | gdk::Key::KP_Enter => {
+                            if quiet_since.get().elapsed() >= Duration::from_millis(1500) {
+                                answer(true, "Enter");
+                            }
+                        }
+                        gdk::Key::Escape => answer(false, "Esc"),
+                        _ => {
+                            quiet_since.set(Instant::now());
+                            typing.set_text("Your typing is landing here: press Enter to allow, Esc to deny");
+                        }
                     }
                     glib::Propagation::Stop
                 }
@@ -234,7 +256,7 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
             glib::timeout_add_local(Duration::from_millis(200), move || {
                 let left = seconds - started.elapsed().as_secs_f64();
                 if left <= 0.0 {
-                    answer(false);
+                    answer(false, "no answer in time");
                     return glib::ControlFlow::Break;
                 }
                 hint.set_text(&format!("Denied by itself in {} s", left.ceil() as i64));
@@ -254,6 +276,7 @@ struct Ink {
     /// (when drawn, drawing): fades after `ttl`.
     shapes: Vec<(Instant, Drawing)>,
     tracks: Vec<TrackBox>,
+    hud: Option<Hud>,
     tracks_at: Instant,
     input_open: bool,
     origin: (f64, f64),
@@ -334,7 +357,7 @@ fn draw_shapes(cr: &cairo::Context, ink: &Ink, ttl: f64) {
                     draw_label(cr, x, y, label, alpha, ink.width);
                 }
             }
-            Drawing::Clear | Drawing::Tracks(_) => {}
+            Drawing::Clear | Drawing::Tracks(..) => {}
         }
     }
 }
@@ -344,7 +367,25 @@ const TAG_H: i32 = 22;
 /// One frame widget and one name tag for each tracked box. Moving a widget
 /// repaints only it; and the tag sits above the frame, never over the
 /// thing, which the tracker itself is looking at.
-fn place_tracks(fixed: &gtk4::Fixed, frames: &mut Vec<(gtk4::Box, gtk4::Label)>, ink: &Ink) {
+fn place_tracks(fixed: &gtk4::Fixed, frames: &mut Vec<(gtk4::Box, gtk4::Label)>, hud: &gtk4::Label, ink: &Ink) {
+    // The tally, top left: what is counted, and whether hands are in the tray.
+    match &ink.hud {
+        Some(h) => {
+            let text = h.text();
+            if hud.text() != text {
+                hud.set_text(&text);
+            }
+            for (class, on) in [("hud-clear", h.tray_clear == Some(true)), ("hud-hands", h.tray_clear == Some(false))] {
+                if on {
+                    hud.add_css_class(class);
+                } else {
+                    hud.remove_css_class(class);
+                }
+            }
+            hud.set_visible(true);
+        }
+        None => hud.set_visible(false),
+    }
     while frames.len() > ink.tracks.len() {
         if let Some((frame, tag)) = frames.pop() {
             fixed.remove(&frame);
@@ -365,9 +406,20 @@ fn place_tracks(fixed: &gtk4::Fixed, frames: &mut Vec<(gtk4::Box, gtk4::Label)>,
         let h = (b.h.round() as i32).max(8);
         frame.set_size_request((b.w.round() as i32).max(8), h);
         fixed.move_(frame, x, y);
-        tag.set_visible(!b.label.is_empty());
-        if tag.text() != b.label {
-            tag.set_text(&b.label);
+        // Amber when the name needs checking; faded when the box is only kept for looks.
+        for (class, on) in [("verify", b.verify), ("stale", !b.fresh)] {
+            for widget in [frame.upcast_ref::<gtk4::Widget>(), tag.upcast_ref()] {
+                if on {
+                    widget.add_css_class(class);
+                } else {
+                    widget.remove_css_class(class);
+                }
+            }
+        }
+        let text = b.tag();
+        tag.set_visible(!text.is_empty());
+        if tag.text() != text {
+            tag.set_text(&text);
         }
         let above = y - f64::from(TAG_H) - 6.0;
         fixed.move_(tag, x, if above >= 0.0 { above } else { y + f64::from(h) + 6.0 });
@@ -396,7 +448,14 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
             "window.sankalpa-overlay { background: none; background-color: transparent; }
              .track { border: 3px solid rgb(255,115,13); border-radius: 3px;
                box-shadow: 0 0 0 1px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(0,0,0,0.55); }
-             .track-tag { background-color: rgb(255,115,13); color: #0d0d0d; font: bold 11pt Sans; padding: 1px 6px; }",
+             .track-tag { background-color: rgb(255,115,13); color: #0d0d0d; font: bold 11pt Sans; padding: 1px 6px; }
+             .track.verify { border-color: rgb(255,191,0); }
+             .track-tag.verify { background-color: rgb(255,191,0); }
+             .track.stale, .track-tag.stale { opacity: 0.35; }
+             .tracker-hud { background-color: rgba(13,18,26,0.88); color: #f2f2f2; font: bold 14pt Sans;
+               padding: 6px 14px; border: 2px solid rgb(255,115,13); border-radius: 6px; letter-spacing: 1px; }
+             .tracker-hud.hud-clear { border-color: rgb(60,200,90); }
+             .tracker-hud.hud-hands { border-color: rgb(255,191,0); }",
         );
         let win = layer_window(app, "sankalpa-overlay", KeyboardMode::None);
         win.add_css_class("sankalpa-overlay");
@@ -406,6 +465,7 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
         let ink = Rc::new(RefCell::new(Ink {
             shapes: Vec::new(),
             tracks: Vec::new(),
+            hud: None,
             tracks_at: Instant::now(),
             input_open: !demo,
             origin: (0.0, 0.0),
@@ -443,6 +503,10 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
 
         let started = Instant::now();
         let mut frames: Vec<(gtk4::Box, gtk4::Label)> = Vec::new();
+        let hud = gtk4::Label::new(None);
+        hud.add_css_class("tracker-hud");
+        hud.set_visible(false);
+        fixed.put(&hud, 24.0, 24.0);
         let mut demo_shown = false;
         let mut had_shapes = false;
         let (app, incoming) = (app.clone(), incoming.clone());
@@ -467,8 +531,9 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
                     continue;
                 };
                 match Drawing::parse(&line) {
-                    Some(Drawing::Tracks(boxes)) => {
+                    Some(Drawing::Tracks(boxes, tally)) => {
                         ink.tracks = boxes;
+                        ink.hud = tally;
                         ink.tracks_at = Instant::now();
                         moved = true;
                     }
@@ -478,12 +543,13 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
                 }
             }
             ink.shapes.retain(|(at, _)| at.elapsed().as_secs_f64() < ttl);
-            if !ink.tracks.is_empty() && ink.tracks_at.elapsed().as_secs_f64() > TRACKS_STALE_S {
+            if (!ink.tracks.is_empty() || ink.hud.is_some()) && ink.tracks_at.elapsed().as_secs_f64() > TRACKS_STALE_S {
                 ink.tracks.clear();
+                ink.hud = None;
                 moved = true;
             }
             if moved {
-                place_tracks(&fixed, &mut frames, &ink);
+                place_tracks(&fixed, &mut frames, &hud, &ink);
             }
             // Fading drawings repaint every tick; tracking boxes are widgets
             // and cost nothing while they stand still.
@@ -492,7 +558,7 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
             }
             had_shapes = !ink.shapes.is_empty();
             let waiting_for_demo = demo && !demo_shown;
-            if ink.shapes.is_empty() && ink.tracks.is_empty() && !ink.input_open && !waiting_for_demo {
+            if ink.shapes.is_empty() && ink.tracks.is_empty() && ink.hud.is_none() && !ink.input_open && !waiting_for_demo {
                 app.quit();
                 return glib::ControlFlow::Break;
             }
