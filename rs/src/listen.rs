@@ -93,6 +93,33 @@ impl Listener {
         let Some(request) = track::parse(said) else { return false };
         let started = Instant::now();
         let registry = crate::instruments::Registry::load();
+        // "Where is the save button?" is not about an instrument: Freefall's.
+        if let track::Request::Locate(name) = &request {
+            if registry.resolve(name).is_none() {
+                return false;
+            }
+        }
+        // A tray count runs on its own (a few seconds, then a person confirms
+        // it on the workstation): the listener goes on listening meanwhile.
+        if let track::Request::Count(phase) = &request {
+            let mut cmd = Command::new(paths::this_program());
+            cmd.args(["count", "--voice"]);
+            if *phase == crate::count::Phase::Recount {
+                cmd.arg("--recount");
+            } else {
+                cmd.args(["--phase", phase.word()]);
+            }
+            cmd.stdin(Stdio::null()).stdout(Stdio::null());
+            crate::proc::detach(&mut cmd);
+            crate::proc::no_window(&mut cmd);
+            let result = cmd.spawn();
+            log(&format!("tray count {phase:?}: {}", if result.is_ok() { "started" } else { "failed to start" }));
+            if let Err(err) = result {
+                sound::notify(cfg, &format!("{} · Count not started", cfg.title()), &err.to_string(), true);
+            }
+            sound::chime(cfg, false);
+            return true;
+        }
         let reply = track::send(&request.message_with(&registry), request.starts_daemon());
         log(&format!("tracker {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
         let title = cfg.title();
@@ -235,6 +262,9 @@ fn tracking_note(request: &track::Request, reply: &serde_json::Value) -> (String
             reply["enrolling"]["message"].as_str().unwrap_or_default().to_string(),
         ),
         track::Request::Correct(n, _) => (format!("#{n} is {}", reply["name"].as_str().unwrap_or("?")), "Learned from this view".into()),
+        track::Request::Count(_) => ("Counting the tray".into(), String::new()),
+        track::Request::Fix(n) => (format!("#{n} is {}", reply["name"].as_str().unwrap_or("?")), "Confirmed by staff; learned from this view".into()),
+        track::Request::Locate(_) => (reply["message"].as_str().unwrap_or("Not found").to_string(), String::new()),
         track::Request::Snapshot => {
             let mut parts: Vec<String> = reply["tally"]
                 .as_object()

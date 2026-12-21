@@ -3,6 +3,7 @@
 
 mod cli;
 mod config;
+mod count;
 mod enroll;
 mod focus;
 mod gui;
@@ -34,9 +35,13 @@ const USAGE: &str = "usage: sankalpa <command>
                                                boxes that follow what you name (SRC: a camera, stream or video file)
   enroll --name NAME [--alias A,B] [--expected N] [--kit KIT]
                                                teach an instrument by showing it to the camera
+  count --phase pre|post | --recount | --fix N | --show [ID] | --list
+                                               pre- / post-op tray counts, confirmed by a person (an aid
+                                               beside the mandatory manual count, never instead of it)
   route TEXT                                   where a spoken request would go
   toast [--title T] [--duration S] [--opacity O] TEXT   show an answer
-  confirm QUESTION SECONDS                     ask Allow / Deny; exit status 0 is allow
+  confirm [--title T] [--initials optional|single|dual] QUESTION SECONDS
+                                               ask Allow / Deny; exit status 0 is allow (initials on stdout)
   overlay [--demo]                             draw JSON drawings from standard input";
 
 fn main() {
@@ -76,12 +81,14 @@ fn main() {
         Some("share-picker") => cli::share_picker(&args[1..]),
         Some("track") => track::main(&args[1..]),
         Some("enroll") => enroll::main(&args[1..]),
+        Some("count") => count::main(&args[1..]),
         Some("route") => {
             let cfg = config::Config::load();
             let said = args[1..].join(" ");
-            match track::parse(&said) {
+            let registry = instruments::Registry::load();
+            match track::parse(&said).filter(|r| !matches!(r, track::Request::Locate(name) if registry.resolve(name).is_none())) {
                 Some(request) => {
-                    let message = request.message_with(&instruments::Registry::load());
+                    let message = request.message_with(&registry);
                     match message.get("instruments") {
                         Some(ids) => println!("track {request:?} -> instruments {ids}"),
                         None if matches!(request, track::Request::Correct(..)) => println!("track {request:?} -> {}", message["instrument"]),
@@ -98,16 +105,23 @@ fn main() {
                 gui::toast_args(&args[1..], &cfg.title(), cfg.toast_duration_s, cfg.toast_opacity);
             gui::toast(&title, seconds, opacity, &text)
         }
-        Some("confirm") => {
-            let question = args.get(1).map(String::as_str).unwrap_or_default().trim();
-            let seconds = args.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(30.0).clamp(5.0, 120.0);
-            if question.is_empty() {
-                1
-            } else {
-                eprintln!("confirm: asking {question:?} for {seconds:.0} s");
-                gui::confirm(question, seconds)
+        Some("confirm") => match gui::confirm_args(&args[1..]) {
+            Ok(spec) => {
+                eprintln!("confirm: asking {:?} for {:.0} s", spec.question, spec.seconds);
+                match gui::confirm(&spec) {
+                    // Initials typed in the dialog, for the caller (`sankalpa count`).
+                    Some(initials) => {
+                        println!("{initials}");
+                        0
+                    }
+                    None => 1,
+                }
             }
-        }
+            Err(error) => {
+                eprintln!("confirm: {error}");
+                1
+            }
+        },
         Some("overlay") => {
             let ttl = config::Config::load().overlay_duration_s.max(2.0);
             gui::overlay(ttl, args.iter().any(|a| a == "--demo"))

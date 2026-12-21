@@ -149,3 +149,19 @@ tracker_verify_every_s = 8.0
 # Side, in mm, of an ArUco marker (DICT_4X4_50) lying on the mat, for
 # measuring lengths; 0: no marker, lengths are not used.
 tracker_aruco_marker_mm = 0.0
+
+# Tray counts (sankalpa count; "lock pre-op count", "verify post-op count",
+# "recount"): an assistive cross-check beside the mandatory manual count,
+# never instead of it. A count is taken only with the tray clear of hands,
+# from the stable objects of a tracker_count_window_s window (1.5-2.0 s);
+# every settled mask is verified (waiting at most tracker_count_verify_wait_s).
+# A mask with tracker_overlap_area_ratio times one tool's enrolled area, or an
+# outline tracker_overlap_solidity_drop less solid with more area, is a pile:
+# OVERLAPPING TOOLS, and the count cannot be locked until it is separated.
+tracker_count_window_s = 1.75
+tracker_count_verify_wait_s = 8.0
+tracker_overlap_area_ratio = 1.6
+tracker_overlap_solidity_drop = 0.2
+# Who confirms a count (sankalpa confirm): "optional" initials, "single"
+# (initials required) or "dual" (two people's initials, "AB/CD").
+count_signoff = "optional"

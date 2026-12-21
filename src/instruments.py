@@ -299,6 +299,44 @@ class Registry:
             self.save()
             return len(bank["full"])
 
+    def set_shape_norm(self, instrument_id: str, norm: dict | None) -> None:
+        """One tool's usual mask area and solidity (from its enrolment views),
+        for telling a pile of tools from one (src/counts.py)."""
+        if not norm:
+            return
+        with self.lock:
+            record = self.data["instruments"][instrument_id]
+            record["shape_norm"] = norm
+            record["updated_at"] = now_iso()
+            self.save()
+
+    def shape_norm(self, instrument_id: str) -> dict | None:
+        """The stored norm, else one worked out from the enrolment reference
+        crops (instruments enrolled before norms were kept), and stored."""
+        record = self.instrument(instrument_id)
+        if record is None:
+            return None
+        if record.get("shape_norm"):
+            return record["shape_norm"]
+        import counts
+
+        shapes = []
+        for ref in record.get("references", []):
+            if ref.get("source") != "enroll":
+                continue
+            try:
+                import cv2
+
+                image = cv2.imread(str(self.root / ref["full"]))
+            except Exception:
+                image = None
+            if image is not None:
+                # The reference crop is the masked tool on plain grey (orient()).
+                shapes.append(mask_shape(np.any(image != 128, axis=2).astype(np.uint8) * 255))
+        norm = counts.shape_norm(shapes)
+        self.set_shape_norm(instrument_id, norm)
+        return norm
+
     def summary(self) -> dict:
         with self.lock:
             return {
@@ -340,6 +378,19 @@ def polygon_mask(polygon: np.ndarray, shape: tuple[int, int], offset: tuple[floa
     if len(pts) >= 3:
         cv2.fillPoly(mask, [pts], 255)
     return mask
+
+
+def mask_shape(mask: np.ndarray) -> dict | None:
+    """Area and solidity of a mask's largest outline (src/counts.py: shape_of)."""
+    import cv2
+
+    import counts
+
+    contours, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    biggest = max(contours, key=cv2.contourArea).reshape(-1, 2)
+    return counts.shape_of(biggest.tolist())
 
 
 def principal_axis(mask: np.ndarray) -> dict | None:

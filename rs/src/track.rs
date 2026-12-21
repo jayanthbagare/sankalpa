@@ -10,6 +10,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::count::Phase;
 use crate::instruments::Registry;
 use crate::paths;
 
@@ -30,6 +31,14 @@ pub enum Request {
     Correct(u32, String),
     /// "Count the tray": a verified count now.
     Snapshot,
+    /// "Lock pre-op count", "verify post-op count", "recount": a tray count
+    /// for the session (`sankalpa count`), confirmed by a person afterwards.
+    Count(Phase),
+    /// "Confirm number 3": the amber box #3 is what its tag guesses.
+    Fix(u32),
+    /// "Where is the Kocher?": in view, or where and when it was last seen.
+    /// Only for an enrolled instrument (the listener checks the registry).
+    Locate(String),
 }
 
 impl Request {
@@ -46,6 +55,12 @@ impl Request {
             Request::Stop => json!({"cmd": "stop"}),
             Request::ClearFocus => json!({"cmd": "clear_focus"}),
             Request::Snapshot => json!({"cmd": "snapshot"}),
+            Request::Count(phase) => json!({"cmd": "count", "phase": phase.word()}),
+            Request::Fix(track) => json!({"cmd": "correct", "track_id": track, "accept_guess": true}),
+            Request::Locate(name) => {
+                let id = registry.resolve(name).map_or_else(|| name.clone(), |m| m.id);
+                json!({"cmd": "locate", "instrument": id})
+            }
             Request::Enroll(name) => json!({"cmd": "enroll", "name": name}),
             Request::Correct(track, name) => {
                 let id = registry.resolve(name).map_or_else(|| name.clone(), |m| m.id);
@@ -65,7 +80,7 @@ impl Request {
     /// Whether the daemon is worth starting for it: stopping, clearing,
     /// counting or correcting what is not running needs nothing.
     pub fn starts_daemon(&self) -> bool {
-        matches!(self, Request::Track(_) | Request::Enroll(_))
+        matches!(self, Request::Track(_) | Request::Enroll(_) | Request::Count(_))
     }
 }
 
@@ -83,6 +98,11 @@ struct Rules {
     enroll: Regex,
     correct: Regex,
     snapshot: Regex,
+    pre_count: Regex,
+    post_count: Regex,
+    recount: Regex,
+    fix: Regex,
+    locate: Regex,
     clear_focus: Regex,
     stop: Regex,
     at_start: Regex,
@@ -120,6 +140,24 @@ fn rules() -> &'static Rules {
             )),
             snapshot: re(&format!(
                 r"{POLITE}(?:count\s+(?:the\s+)?(?:tray|instruments|kit)|(?:tray|instrument)\s+count|take\s+(?:a\s+)?(?:count|snapshot)|count\s+snapshot)(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            // "Lock pre-op count", "lock the pre-operative count", "take the opening
+            // count" (Whisper: "pre op", "preop", "pre-op").
+            pre_count: re(&format!(
+                r"{POLITE}(?:lock|take|start|do|run|record)\s+(?:in\s+)?(?:the\s+|a\s+)?(?:pre[\s-]?op(?:erative)?|opening|initial|baseline)\s+(?:tray\s+)?count(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            // "Verify post-op count", "check the closing count", "do the final count".
+            post_count: re(&format!(
+                r"{POLITE}(?:verify|check|take|do|run|start|reconcile)\s+(?:the\s+|a\s+)?(?:post[\s-]?op(?:erative)?|closing|final)\s+(?:tray\s+)?count(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            recount: re(&format!(
+                r"{POLITE}(?:re-?count|count\s+(?:it\s+|them\s+|the\s+tray\s+)?again|re-?do\s+(?:the\s+)?count)(?:\s+(?:the\s+)?(?:tray|instruments))?(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            // "Confirm number 3", "accept box 4": the amber box is what its tag guesses.
+            fix: re(&format!(r"{POLITE}(?:confirm|accept)\s+(?:box\s+|number\s+|#\s*)(?P<n>#?\w+)(?:\s+please)?[\s.!]*$")),
+            // "Where is the Kocher?", "locate the metz".
+            locate: re(&format!(
+                r"{POLITE}(?:where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+|our\s+)?(?P<w1>.+?)|locate\s+(?:the\s+)?(?P<w2>.+?))(?:\s+(?:gone|now))?[\s.!?]*$"
             )),
             // The whole request, so "show all my windows" still goes to Freefall.
             clear_focus: re(concat!(
@@ -239,6 +277,24 @@ pub fn parse(text: &str) -> Option<Request> {
     }
     if r.snapshot.is_match(&s) {
         return Some(Request::Snapshot);
+    }
+    if r.pre_count.is_match(&s) {
+        return Some(Request::Count(Phase::Pre));
+    }
+    if r.post_count.is_match(&s) {
+        return Some(Request::Count(Phase::Post));
+    }
+    if r.recount.is_match(&s) {
+        return Some(Request::Count(Phase::Recount));
+    }
+    if let Some(n) = r.fix.captures(&s).and_then(|m| number(m.name("n")?.as_str())) {
+        return Some(Request::Fix(n));
+    }
+    if let Some(m) = r.locate.captures(&s) {
+        let what = m.name("w1").or(m.name("w2")).map(|w| w.as_str().trim().trim_matches(MARKS).to_string()).unwrap_or_default();
+        if !what.is_empty() && what.split_whitespace().count() <= 4 {
+            return Some(Request::Locate(what));
+        }
     }
     if let Some(m) = r.correct.captures(&s) {
         let n = m.name("n1").or(m.name("n2")).and_then(|n| number(n.as_str()));
@@ -548,6 +604,45 @@ mod tests {
         );
         assert_eq!(Request::Enroll(None).message(), json!({"cmd": "enroll", "name": null}));
         assert!(Request::Enroll(None).starts_daemon() && !Request::Snapshot.starts_daemon());
+    }
+
+    #[test]
+    fn tray_counts_by_voice() {
+        for (said, want) in [
+            ("lock pre-op count", Request::Count(Phase::Pre)),
+            ("Lock pre op count.", Request::Count(Phase::Pre)),
+            ("lock the preop count please", Request::Count(Phase::Pre)),
+            ("take the pre-operative count", Request::Count(Phase::Pre)),
+            ("please lock the opening count", Request::Count(Phase::Pre)),
+            ("verify post-op count", Request::Count(Phase::Post)),
+            ("Verify post op count!", Request::Count(Phase::Post)),
+            ("check the closing count", Request::Count(Phase::Post)),
+            ("do the final tray count now", Request::Count(Phase::Post)),
+            ("recount", Request::Count(Phase::Recount)),
+            ("Re-count.", Request::Count(Phase::Recount)),
+            ("count the tray again", Request::Count(Phase::Recount)),
+            ("recount the instruments please", Request::Count(Phase::Recount)),
+            ("confirm number 3", Request::Fix(3)),
+            ("accept box four", Request::Fix(4)),
+            ("where is the Kocher?", Request::Locate("Kocher".into())),
+            ("where's the metz", Request::Locate("metz".into())),
+            ("locate the DeBakey forceps", Request::Locate("DeBakey forceps".into())),
+            // Unchanged: the plain snapshot, and a correction.
+            ("count the tray", Request::Snapshot),
+            ("correct number 3 to Kocher", Request::Correct(3, "Kocher".into())),
+        ] {
+            assert_eq!(parse(said), Some(want), "{said}");
+        }
+        for said in ["lock the screen", "verify my email", "count to ten", "confirm the meeting", "post a count on slack"] {
+            assert!(!matches!(parse(said), Some(Request::Count(_) | Request::Fix(_))), "{said}");
+        }
+        let r = surgical();
+        assert_eq!(Request::Count(Phase::Pre).message(), json!({"cmd": "count", "phase": "pre"}));
+        assert_eq!(Request::Count(Phase::Recount).message(), json!({"cmd": "count", "phase": "recount"}));
+        assert_eq!(Request::Fix(3).message(), json!({"cmd": "correct", "track_id": 3, "accept_guess": true}));
+        assert_eq!(parse("where is the kosher").unwrap().message_with(&r), json!({"cmd": "locate", "instrument": "kocher_clamp"}));
+        assert!(Request::Count(Phase::Post).starts_daemon() && !Request::Fix(1).starts_daemon());
+        assert!(!Request::Locate("x".into()).starts_daemon());
     }
 
     #[test]

@@ -1,0 +1,243 @@
+{
+  "session_id": "20261221-093000-general_laparotomy",
+  "kit_name": "general_laparotomy",
+  "status": "DISCREPANCY",
+  "created_at": "2026-12-21T15:00:00+0530",
+  "updated_at": "2026-12-21T16:30:00+0530",
+  "note": "Assistive count verification aid only: it does not replace the mandatory manual count. If it disagrees with the manual count, the manual count and your discrepancy procedure win.",
+  "pre_op": {
+    "captured_at": "2026-12-21T15:00:04+0530",
+    "image": "20261221-093000-general_laparotomy/pre-093004-tray.jpg",
+    "image_annotated": "20261221-093000-general_laparotomy/pre-093004-tray-annotated.jpg",
+    "frame": [
+      0.0,
+      0.0,
+      1280.0,
+      720.0
+    ],
+    "items": [
+      {
+        "track_id": 1,
+        "instrument_id": "metzenbaum_scissors",
+        "detector_id": "metzenbaum_scissors",
+        "name": "Metzenbaum scissors",
+        "status": "VERIFIED",
+        "best_guess": "metzenbaum_scissors",
+        "best_guess_name": "Metzenbaum scissors",
+        "score": 0.81,
+        "margin": 0.12,
+        "reason": "",
+        "box": [
+          100.0,
+          120.0,
+          60.0,
+          260.0
+        ],
+        "tray_zone": "left side of the tray",
+        "shape": {
+          "area": 5200.0,
+          "solidity": 0.71
+        },
+        "overlap": false,
+        "overlap_reason": null,
+        "thumbnail": "20261221-093000-general_laparotomy/pre-093004-01-metzenbaum_scissors.jpg"
+      },
+      {
+        "track_id": 2,
+        "instrument_id": "kocher_clamp",
+        "detector_id": "kocher_clamp",
+        "name": "Kocher clamp",
+        "status": "VERIFIED",
+        "best_guess": "kocher_clamp",
+        "best_guess_name": "Kocher clamp",
+        "score": 0.81,
+        "margin": 0.12,
+        "reason": "",
+        "box": [
+          400.0,
+          140.0,
+          70.0,
+          240.0
+        ],
+        "tray_zone": "centre of the tray",
+        "shape": {
+          "area": 5200.0,
+          "solidity": 0.71
+        },
+        "overlap": false,
+        "overlap_reason": null,
+        "thumbnail": "20261221-093000-general_laparotomy/pre-093004-02-kocher_clamp.jpg"
+      },
+      {
+        "track_id": 3,
+        "instrument_id": "kocher_clamp",
+        "detector_id": "kocher_clamp",
+        "name": "Kocher clamp",
+        "status": "VERIFIED",
+        "best_guess": "kocher_clamp",
+        "best_guess_name": "Kocher clamp",
+        "score": 0.81,
+        "margin": 0.12,
+        "reason": "",
+        "box": [
+          600.0,
+          150.0,
+          70.0,
+          240.0
+        ],
+        "tray_zone": "centre of the tray",
+        "shape": {
+          "area": 5200.0,
+          "solidity": 0.71
+        },
+        "overlap": false,
+        "overlap_reason": null,
+        "thumbnail": "20261221-093000-general_laparotomy/pre-093004-03-kocher_clamp.jpg"
+      }
+    ],
+    "confirmed_at": "2026-12-21T15:00:30+0530",
+    "counts": {
+      "kocher_clamp": 2,
+      "metzenbaum_scissors": 1
+    },
+    "total": 3,
+    "unverified": 0,
+    "overlaps": 0
+  },
+  "post_op_attempts": [
+    {
+      "captured_at": "2026-12-21T16:30:00+0530",
+      "image": "20261221-093000-general_laparotomy/post1-103000-tray.jpg",
+      "image_annotated": "20261221-093000-general_laparotomy/post1-103000-tray-annotated.jpg",
+      "frame": [
+        0.0,
+        0.0,
+        1280.0,
+        720.0
+      ],
+      "items": [
+        {
+          "track_id": 7,
+          "instrument_id": "metzenbaum_scissors",
+          "detector_id": "metzenbaum_scissors",
+          "name": "Metzenbaum scissors",
+          "status": "VERIFIED",
+          "best_guess": "metzenbaum_scissors",
+          "best_guess_name": "Metzenbaum scissors",
+          "score": 0.81,
+          "margin": 0.12,
+          "reason": "",
+          "box": [
+            110.0,
+            118.0,
+            60.0,
+            260.0
+          ],
+          "tray_zone": "left side of the tray",
+          "shape": {
+            "area": 5200.0,
+            "solidity": 0.71
+          },
+          "overlap": false,
+          "overlap_reason": null,
+          "thumbnail": "20261221-093000-general_laparotomy/pre-093004-07-metzenbaum_scissors.jpg"
+        },
+        {
+          "track_id": 8,
+          "instrument_id": "kocher_clamp",
+          "detector_id": "kocher_clamp",
+          "name": "Kocher clamp",
+          "status": "VERIFIED",
+          "best_guess": "kocher_clamp",
+          "best_guess_name": "Kocher clamp",
+          "score": 0.81,
+          "margin": 0.12,
+          "reason": "",
+          "box": [
+            410.0,
+            150.0,
+            70.0,
+            240.0
+          ],
+          "tray_zone": "centre of the tray",
+          "shape": {
+            "area": 5200.0,
+            "solidity": 0.71
+          },
+          "overlap": false,
+          "overlap_reason": null,
+          "thumbnail": "20261221-093000-general_laparotomy/pre-093004-08-kocher_clamp.jpg"
+        },
+        {
+          "track_id": 9,
+          "instrument_id": null,
+          "detector_id": "kocher_clamp",
+          "name": "UNVERIFIED",
+          "status": "UNVERIFIED",
+          "best_guess": "kocher_clamp",
+          "best_guess_name": "Kocher clamp",
+          "score": 0.55,
+          "margin": 0.01,
+          "reason": "similarity 0.55 < 0.60",
+          "box": [
+            800.0,
+            300.0,
+            120.0,
+            200.0
+          ],
+          "tray_zone": "right side of the tray",
+          "shape": {
+            "area": 11900.0,
+            "solidity": 0.48
+          },
+          "overlap": true,
+          "overlap_reason": "2.3x the area of one",
+          "thumbnail": null
+        }
+      ],
+      "attempt": 1,
+      "resolution_notes": [],
+      "confirmed_at": null,
+      "counts": {
+        "kocher_clamp": 1,
+        "metzenbaum_scissors": 1
+      },
+      "total": 3,
+      "unverified": 1,
+      "overlaps": 1,
+      "diff": {
+        "matched": {
+          "kocher_clamp": 1,
+          "metzenbaum_scissors": 1
+        },
+        "missing": {
+          "kocher_clamp": 1
+        },
+        "extra": {},
+        "unverified": 1,
+        "overlaps": 1,
+        "pre_total": 3,
+        "post_total": 3,
+        "balanced": false
+      }
+    }
+  ],
+  "sign_offs": [
+    {
+      "phase": "pre",
+      "confirmed_at": "2026-12-21T15:00:30+0530",
+      "initials": "AB/CD",
+      "attempt": null,
+      "override_overlap": false,
+      "note": null,
+      "statement": "confirmed by staff alongside the manual count"
+    }
+  ],
+  "last_seen": {
+    "kocher_clamp": {
+      "timestamp": 1797850790.0,
+      "time": "16:29:50",
+      "tray_zone": "centre of the tray"
+    }
+  }
+}

@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::{Drawing, Hud, TrackBox, TRACKS_STALE_S};
+use super::{role_rgb, ConfirmSpec, Drawing, Hud, TrackBox, TRACKS_STALE_S};
 use crate::win::wide;
 
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
@@ -56,11 +56,23 @@ fn dpi_aware() {
 }
 
 /// Yes / No on top of everything; No by itself after `seconds`. 0 only for Yes.
-pub fn confirm(question: &str, seconds: f64) -> i32 {
+/// The question, as a system message box: Yes allows, No (or no answer in
+/// time) denies. Some("") when allowed: this box has no initials field, so
+/// a count that needs initials takes them from `sankalpa count --initials`.
+pub fn confirm(spec: &ConfirmSpec) -> Option<String> {
     dpi_aware();
-    let shown: String = question.chars().take(600).collect();
-    let text = wide(&format!("Sankalpa wants to:\n\n{shown}\n\nAllow it? (No is chosen after {seconds:.0} seconds.)"));
-    let caption = wide("Sankalpa · Allow?");
+    let seconds = spec.seconds;
+    if spec.initials.is_some_and(|rule| rule != crate::count::SignOff::Optional) {
+        eprintln!("confirm: initials are needed and this dialog has no field: pass --initials to sankalpa count");
+        return None;
+    }
+    let shown: String = spec.question.chars().take(900).collect();
+    let text = if spec.title == "SANKALPA WANTS TO" {
+        wide(&format!("Sankalpa wants to:\n\n{shown}\n\nAllow it? (No is chosen after {seconds:.0} seconds.)"))
+    } else {
+        wide(&format!("{shown}\n\nYes: {}. No: {}. (No is chosen after {seconds:.0} seconds.)", spec.allow, spec.deny))
+    };
+    let caption = wide(&format!("Sankalpa · {}", spec.title));
     // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL | MB_SETFOREGROUND
     let kind = 0x4 | 0x30 | 0x100 | 0x1000 | 0x10000;
     // SAFETY: both strings are NUL-terminated and live through the call.
@@ -68,11 +80,7 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
         MessageBoxTimeoutW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind, 0, (seconds * 1000.0) as u32)
     };
     const IDYES: i32 = 6;
-    if answer == IDYES {
-        0
-    } else {
-        1
-    }
+    (answer == IDYES).then(String::new)
 }
 
 type Proc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -288,7 +296,11 @@ struct Overlay {
 }
 
 unsafe fn outline(dc: HDC, width: i32, draw: impl FnOnce()) {
-    let pen = CreatePen(PS_SOLID, width, INK);
+    outline_in(dc, width, INK, draw);
+}
+
+unsafe fn outline_in(dc: HDC, width: i32, color: COLORREF, draw: impl FnOnce()) {
+    let pen = CreatePen(PS_SOLID, width, color);
     let old_pen = SelectObject(dc, pen as HGDIOBJ);
     let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
     draw();
@@ -344,14 +356,20 @@ unsafe fn draw_overlay(dc: HDC, rect: &RECT, overlay: &Overlay) {
     }
     for b in &overlay.tracks {
         let ((l, t), (r, bottom)) = (at(b.x, b.y), at(b.x + b.w, b.y + b.h));
-        outline(dc, 3, || {
+        // During a count, the colour of the box's role; else amber when it needs checking.
+        let color = match role_rgb(&b.role) {
+            Some((red, g, bl)) => rgb(u32::from(red), u32::from(g), u32::from(bl)),
+            None if b.verify => AMBER_INK,
+            None => INK,
+        };
+        outline_in(dc, 3, color, || {
             Rectangle(dc, l, t, r, bottom);
         });
         let text = b.tag();
         if !text.is_empty() {
-            // Above the box, never over the thing itself; amber when it needs checking.
+            // Above the box, never over the thing itself.
             let y = if t - 28 >= 0 { t - 28 } else { bottom + 6 };
-            tag(dc, l, y, &text, 16, if b.verify { AMBER_INK } else { INK }, rgb(13, 13, 13));
+            tag(dc, l, y, &text, 16, color, rgb(13, 13, 13));
         }
     }
     if let Some(hud) = &overlay.hud {
@@ -360,7 +378,12 @@ unsafe fn draw_overlay(dc: HDC, rect: &RECT, overlay: &Overlay) {
             Some(false) => AMBER_INK,
             None => INK,
         };
-        tag(dc, 24, 24, &hud.text(), 20, edge, rgb(13, 13, 13));
+        // One tag a line: the tally, then a count's state, a notice, what is missing.
+        let mut y = 24;
+        for (k, line) in hud.text().lines().enumerate() {
+            let (_, h) = tag(dc, 24, y, line, if k == 0 { 20 } else { 17 }, if k == 0 { edge } else { LIGHT }, rgb(13, 13, 13));
+            y += h.max(24) + 6;
+        }
     }
 }
 
