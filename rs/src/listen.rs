@@ -92,20 +92,23 @@ impl Listener {
     fn dispatch_tracking(&self, cfg: &Config, said: &str) -> bool {
         let Some(request) = track::parse(said) else { return false };
         let started = Instant::now();
-        let (message, names) = match &request {
-            track::Request::Stop => (json!({"cmd": "stop"}), Vec::new()),
-            track::Request::Track(names) => (json!({"cmd": "track", "names": names}), names.clone()),
-        };
-        let reply = track::send(&message, request != track::Request::Stop);
+        let reply = track::send(&request.message(), request.starts_daemon());
         log(&format!("tracker {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
         let title = cfg.title();
         if reply["ok"].as_bool() != Some(true) {
             let error = reply["error"].as_str().unwrap_or("see state/tracker.log");
             sound::notify(cfg, &format!("{title} · Tracking failed"), error, true);
-        } else if request == track::Request::Stop {
-            sound::notify(cfg, &format!("{title} · Tracking stopped"), "", false);
         } else {
-            sound::notify(cfg, &format!("{title} · Tracking {}", names.join(", ")), "Say \"stop tracking\" to end", false);
+            match &request {
+                track::Request::Stop => sound::notify(cfg, &format!("{title} · Tracking stopped"), "", false),
+                track::Request::ClearFocus => sound::notify(cfg, &format!("{title} · Focus cleared"), "", false),
+                track::Request::Track(names) => sound::notify(
+                    cfg,
+                    &format!("{title} · Tracking {}", names.join(", ")),
+                    "Say \"stop tracking\" or \"clear focus\" to end",
+                    false,
+                ),
+            }
         }
         sound::chime(cfg, false);
         true
@@ -395,6 +398,11 @@ pub fn main(args: &[String]) -> i32 {
                 max_utterance_s: cfg.max_utterance_s,
             };
             if let Some(utterance) = vad.feed(&frame, armed, &tuning) {
+                if utterance.1 {
+                    // A request was said in the armed window, even if it ran
+                    // past its end: that is not "no command heard".
+                    listener.timers.lock().unwrap().announced_expired = true;
+                }
                 match utterances.try_send(utterance) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => log("warning: transcription queue full; dropping an utterance"),

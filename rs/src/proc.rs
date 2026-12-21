@@ -1,7 +1,7 @@
 //! Starting and stopping other programs, the same way on Linux and Windows.
 
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::Command;
 
 /// The child outlives this program (a toast, the tracker daemon).
 pub fn detach(cmd: &mut Command) {
@@ -26,22 +26,6 @@ pub fn no_window(cmd: &mut Command) {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let _ = cmd;
-}
-
-/// Ask a child to end, and make sure it has.
-pub fn terminate(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill").arg(child.id().to_string()).status();
-        for _ in 0..30 {
-            if let Ok(Some(_)) = child.try_wait() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Call `stop` (once per signal) when this program is told to end: Ctrl+C,

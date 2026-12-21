@@ -51,7 +51,9 @@ API keys are taken from the environment, else from `~/.zshrc`, `~/.bashrc` and `
 ## Drive mode, drawing and the Freefall fork
 
 `freefall/` is a git submodule: the Sankalpa fork of Freefall (branch `sankalpa-drive`). Sankalpa runs the fork's
-Linux client and the fork's brain; the Freefall AppImage is only the fallback.
+Linux client and the fork's brain; the Freefall AppImage is only the fallback. The brain is started with the first
+request and then keeps running (detached, its notes in `state/brain.log`), so later requests do not pay its start-up
+again.
 
 | Spoken request | Mode | What happens |
 | :--- | :--- | :--- |
@@ -99,9 +101,29 @@ the cup and keep tracking it". Only the thing's name is kept.
 The detector does not know every thing (a thin pen on a desk, a logo). When it finds nothing for `tracker_ask_after_s`
 (1.5 s), the model in `config/config.toml` is asked where the thing is in one screenshot (2–4 s), and a small visual
 tracker (OpenCV's ViT tracker, about 30 updates a second) follows that spot. The model is asked again every
-`tracker_recheck_s` (6 s) to tighten the box, to find the thing again, or to say it is gone. With
+`tracker_recheck_s` (6 s) to tighten the box, to find the thing again, or to say it is gone; while it keeps answering
+that the thing is not there, the wait doubles with each empty answer (up to 16x), so an absent thing does not cost a
+request every few seconds. With
 `tracker_ask_model = false` no screenshot leaves the computer, and only things the detector knows are found. By hand: `sankalpa track pen`, `track --stop`, `--status`, `--quit`;
 `state/tracker.log` records every two seconds what it found and how sure it was; settings are the `tracker_*` keys in `config/listener.toml`.
+
+**Counting.** One physical thing is one object: when the detector gives one box several names ("blue pen", "blue
+pencil"), the best-scoring name wins (`tracker_dedup_iou`), and a runner-up within `tracker_ambiguity_margin` tags the
+box VERIFY in amber instead of counting it twice. The HUD (top left) shows how many things are counted: only things
+seen steadily over the last `tracker_consensus_window_s`, from fresh detections only, so a one-frame dropout keeps the
+count and a stray flash or a box lingering on empty background never adds to it. The detector also looks for hands:
+a thing under a hand is HELD (debounced, so it does not flicker), and the HUD reads TRAY CLEAR once no hand has been in
+view for `tracker_tray_clear_s`, HANDS IN FRAME otherwise. `sankalpa track --status` gives the same as JSON:
+`count`, `fresh_count`, `stable_objects` (each with `is_fresh`, `frames_since_seen`, `ambiguous_candidates`, `held`),
+`hands` and `tray_clear`.
+
+**Camera mode.** `sankalpa track --source /dev/video0 scalpel forceps` (or a camera number, an `rtsp://` URL or a video
+file; `tracker_source` sets the default) tracks in a camera picture instead of the screen, shown with the same boxes and
+HUD in a local viewer window. In camera mode the model is never asked, whatever `tracker_ask_model` says: no frame
+leaves the computer. The camera is released when tracking stops.
+
+**Hands-free.** "Sankalpa, clear focus" (or "remove focus", "show all", "reset view") ends tracking, starts the count
+over and clears every drawing on the screen; nothing needs a click. By hand: `sankalpa track --clear-focus`.
 
 ```bash
 uv venv --python 3.12 .venv-track

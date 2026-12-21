@@ -25,11 +25,24 @@ finds nothing for `tracker_ask_after_s` seconds, Sankalpa's own model (the
 one in config/config.toml) is asked once where the thing is, in a screenshot,
 and a small visual tracker (OpenCV's ViT tracker) follows that spot from then
 on, many times a second. The model is asked again every `tracker_recheck_s`
-seconds to put the box right or to say the thing is gone. `tracker_ask_model
+seconds to put the box right or to say the thing is gone; while it keeps
+finding nothing the wait doubles each time (up to 16x), so an absent thing
+does not cost a request every few seconds. `tracker_ask_model
 = false` keeps every screenshot on this computer.
 
-The parts that need no model (the search window, box smoothing, the PPM
-reader) are pure functions, tested in tests/test_tracker.py.
+Counting: one box is one object whatever names it got (`dedup`, a near
+tie is marked VERIFY); what is counted (`Consensus.stable_objects`, the
+HUD) is built from fresh detections only, over a short window, so a
+one-frame dropout or a stray flash does not change it. Hands are watched
+too: HELD (debounced) and TRAY CLEAR (no hand for `tracker_tray_clear_s`).
+
+Camera mode (`--source /dev/video0`, a URL or a video file; `tracker_source`)
+reads frames from a camera instead of the screen and shows them in a local
+viewer with the same `tracks` message; the model is never asked there.
+
+The parts that need no model (the search window, box smoothing, the ask
+back-off, the PPM reader, dedup, consensus, debouncing, the tray state)
+are pure functions, tested in tests/test_tracker.py.
 """
 
 from __future__ import annotations
@@ -86,7 +99,12 @@ def overlay_command() -> list[str]:
 
 
 def grab_screen(region: Box):
-    """The screen region as a BGR image (numpy), in the screen's own pixels."""
+    """The screen region as a BGR image (numpy), in the screen's own pixels.
+
+    Always at full resolution: a plain grab is a fast buffer copy (~50 ms),
+    while asking grim to scale (`-s`) makes the compositor re-render every
+    frame (hundreds of ms). Searching a smaller picture is done by giving the
+    detector a smaller `imgsz`, not by scaling the grab."""
     import numpy as np
 
     x, y, w, h = (int(round(v)) for v in region)
@@ -106,9 +124,10 @@ class Settings:
     model: str = "yoloe-11s-seg.pt"
     confidence: float = 0.2
     # Detector input size while following something, and while searching the
-    # whole screen for it (bigger sees smaller things and is slower).
+    # whole screen for it. Bigger sees smaller things but costs about the
+    # square of the size in CPU, so the screen search stays small (640).
     follow_size: int = 480
-    search_size: int = 960
+    search_size: int = 640
     window_size: int = 640
     # Stop by itself after this long, and leave the daemon after this long idle.
     timeout_s: float = 300.0
@@ -118,6 +137,27 @@ class Settings:
     ask_model: bool = True
     ask_after_s: float = 1.5
     recheck_s: float = 6.0
+    # Where frames come from: "" is the screen (grim / mss); a camera
+    # (/dev/video0, or 0), an RTSP / HTTP URL or a video file is "camera
+    # mode": shown in a local viewer, and no frame ever leaves the computer.
+    source: str = ""
+    # One physical thing is one object: boxes of different names that
+    # overlap this much are the same thing (class-agnostic NMS). A name
+    # suppressed within `ambiguity_margin` of the winner's score is kept as an
+    # ambiguous candidate, and the box is marked VERIFY.
+    dedup_iou: float = 0.5
+    ambiguity_margin: float = 0.08
+    # A thing counts (stable_objects) once it was seen in at least
+    # `consensus_min_ratio` of the frames of the last `consensus_window_s`,
+    # and stops counting after `consensus_max_gap` frames unseen.
+    consensus_window_s: float = 1.5
+    consensus_min_ratio: float = 0.7
+    consensus_max_gap: int = 2
+    # Hands: also look for hands, to tell what is held and whether the tray is clear.
+    watch_hands: bool = True
+    hand_debounce_frames: int = 5
+    hand_debounce_s: float = 0.3
+    tray_clear_s: float = 1.0
 
 
 def load_settings(path: Path = CONFIG_PATH) -> Settings:
@@ -129,7 +169,9 @@ def load_settings(path: Path = CONFIG_PATH) -> Settings:
     for key in s.__dataclass_fields__:
         value = data.get(f"tracker_{key}")
         kind = type(getattr(s, key))
-        if isinstance(value, bool) or not isinstance(value, (kind, int) if kind is float else kind):
+        # A bool is an int to isinstance: only a bool setting takes one
+        # (before, `tracker_ask_model = false` was skipped and the model asked).
+        if isinstance(value, bool) != (kind is bool) or not isinstance(value, (kind, int) if kind is float else kind):
             continue
         setattr(s, key, kind(value))
     return s
@@ -164,6 +206,13 @@ def parse_ppm(data: bytes) -> tuple[int, int, memoryview]:
 
 
 Box = tuple[float, float, float, float]  # x, y, w, h in global screen points
+
+
+def ask_interval(recheck_s: float, blank_asks: int) -> float:
+    """Seconds to wait before asking the model again while nothing is found:
+    doubles with each empty answer (up to 16x), so a thing that is not on
+    screen is not asked about every few seconds, spending credit for nothing."""
+    return recheck_s * 2 ** min(max(0, blank_asks), 4)
 
 
 def search_window(boxes: list[Box], screen: Box, margin: float = 0.5, least: float = 480.0) -> Box:
@@ -209,12 +258,385 @@ def smooth(previous: list[tuple[str, Box]], current: list[tuple[str, Box]], keep
     return out
 
 
-def overlay_message(tracks: list[tuple[str, Box]]) -> str:
-    boxes = [
-        {"x": round(b[0], 1), "y": round(b[1], 1), "w": round(b[2], 1), "h": round(b[3], 1), "label": label}
-        for label, b in tracks
-    ]
-    return json.dumps({"shape": "tracks", "boxes": boxes}) + "\n"
+def overlay_message(tracks: list, hud: dict | None = None) -> str:
+    """The overlay's `tracks` line. Each track is (label, box) or (label,
+    box, extra): extra fields ("verify", "candidates", "held") and the `hud`
+    are added only when present, so a plain set is the same line as ever and
+    an older overlay reads the new one (it ignores fields it does not know)."""
+    boxes = []
+    for label, b, *extra in tracks:
+        item = {"x": round(b[0], 1), "y": round(b[1], 1), "w": round(b[2], 1), "h": round(b[3], 1), "label": label}
+        if extra and extra[0]:
+            item.update(extra[0])
+        boxes.append(item)
+    message: dict = {"shape": "tracks", "boxes": boxes}
+    if hud:
+        message["hud"] = hud
+    return json.dumps(message) + "\n"
+
+
+# ------------------------------------------------------------------ counting
+
+HAND = "hand"
+
+
+@dataclass
+class Detection:
+    """One box the detector found in one frame."""
+
+    label: str
+    box: Box
+    score: float
+    # Other names suppressed onto this box whose score was close to its own.
+    candidates: list[str] | None = None
+
+
+def _nested(a: Box, b: Box, least: float = 0.9) -> bool:
+    """One box (nearly) inside the other: a thin thing's part found again
+    inside its whole box, which IoU alone lets through (it can be < 0.5)."""
+    ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    smaller = min(a[2] * a[3], b[2] * b[3])
+    return smaller > 0 and ix * iy / smaller >= least
+
+
+def dedup(found: list[Detection], iou_threshold: float = 0.5, margin: float = 0.08) -> list[Detection]:
+    """Class-agnostic NMS: one physical box is one object, whatever names
+    the detector gave it ("brown pen" and "brown pencil" on one pen). The
+    best-scoring name wins; a suppressed name scoring within `margin` of it
+    is kept in `candidates`, for the HUD to show VERIFY instead of a second
+    object."""
+    kept: list[Detection] = []
+    for d in sorted(found, key=lambda d: -d.score):
+        winner = next(
+            (k for k in kept if iou(k.box, d.box) >= iou_threshold or (k.label == d.label and _nested(k.box, d.box))),
+            None,
+        )
+        if winner is None:
+            kept.append(Detection(d.label, d.box, d.score, None))
+        elif d.label != winner.label and winner.score - d.score <= margin + 1e-9:
+            winner.candidates = winner.candidates or []
+            if d.label not in winner.candidates:
+                winner.candidates.append(d.label)
+    return kept
+
+
+class Debounce:
+    """A state that changes only once the new value has held for `frames`
+    frames in a row, or for `seconds` (and at least two frames): one odd
+    frame does not flip it."""
+
+    def __init__(self, value, frames: int = 5, seconds: float = 0.3):
+        self.value = value
+        self.frames, self.seconds = max(1, frames), seconds
+        self._pending = value
+        self._count = 0
+        self._since = 0.0
+
+    def update(self, raw, now: float):
+        if raw == self.value:
+            self._pending, self._count = raw, 0
+            return self.value
+        if raw != self._pending:
+            self._pending, self._count, self._since = raw, 0, now
+        self._count += 1
+        if self._count >= self.frames or (self._count >= 2 and now - self._since >= self.seconds):
+            self.value, self._count = raw, 0
+        return self.value
+
+
+class TrayClear:
+    """True only once no hand has been seen for `hold_s` seconds in a row;
+    any hand makes it false at once."""
+
+    def __init__(self, hold_s: float = 1.0):
+        self.hold_s = hold_s
+        self.clear_since: float | None = None
+        self.value = False
+
+    def update(self, hands: int, now: float) -> bool:
+        if hands:
+            self.clear_since = None
+        elif self.clear_since is None:
+            self.clear_since = now
+        self.value = self.clear_since is not None and now - self.clear_since >= self.hold_s
+        return self.value
+
+
+def _inside(box: Box, region: Box | None) -> bool:
+    if region is None:
+        return True
+    cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+    return region[0] <= cx <= region[0] + region[2] and region[1] <= cy <= region[1] + region[3]
+
+
+def _overlaps(hand: Box, thing: Box, least: float = 0.15) -> bool:
+    """A hand on a thing: it covers at least `least` of the thing's box."""
+    ix = max(0.0, min(hand[0] + hand[2], thing[0] + thing[2]) - max(hand[0], thing[0]))
+    iy = max(0.0, min(hand[1] + hand[3], thing[1] + thing[3]) - max(hand[1], thing[1]))
+    area = thing[2] * thing[3]
+    return area > 0 and ix * iy / area >= least
+
+
+class Consensus:
+    """Objects followed across frames by overlap, whatever their name, so
+    counting does not jump with every frame.
+
+    Only fresh detections go in (never a box kept on screen for looks). A
+    track is in `stable_objects` when it was seen in at least `min_ratio` of
+    the frames it was looked for during the last `window_s` seconds, has
+    been around that long (`min_ratio * window_s`), and was last seen at
+    most `max_gap` frames ago: a thin thing that drops out for a frame stays
+    counted, a stray flash never is, and a thing taken away stops counting
+    within a few frames."""
+
+    def __init__(self, window_s: float = 1.5, min_ratio: float = 0.7, max_gap: int = 2, match_iou: float = 0.3,
+                 held_frames: int = 5, held_s: float = 0.3):
+        self.window_s, self.min_ratio, self.max_gap, self.match_iou = window_s, min_ratio, max_gap, match_iou
+        self.held_frames, self.held_s = held_frames, held_s
+        self.tracks: list[dict] = []
+        self._next_id = 1
+        self._now = 0.0
+
+    def reset(self) -> None:
+        self.tracks = []
+
+    def update(self, now: float, found: list[Detection], region: Box | None = None, hands: list[Box] | None = None) -> list[int]:
+        """Take in one frame: `found` (deduplicated, fresh), the part of the
+        picture that was looked at (`region`; a track outside it is neither
+        seen nor missed) and the hands in it (None: hands are not watched).
+        Returns each detection's track id."""
+        ids = [0] * len(found)
+        # Pair each detection with the track it overlaps most (one each).
+        pairs = sorted(
+            ((iou(t["box"], d.box), ti, di) for ti, t in enumerate(self.tracks) for di, d in enumerate(found)),
+            reverse=True,
+        )
+        used_t: set[int] = set()
+        used_d: set[int] = set()
+        for overlap, ti, di in pairs:
+            if overlap < self.match_iou or ti in used_t or di in used_d:
+                continue
+            used_t.add(ti)
+            used_d.add(di)
+            t, d = self.tracks[ti], found[di]
+            t.update(box=d.box, score=d.score, candidates=list(d.candidates or []), frames_since_seen=0, last_seen=now)
+            t["frames"].append((now, d.label))
+            ids[di] = t["id"]
+        for ti, t in enumerate(self.tracks):
+            if ti not in used_t and _inside(t["box"], region):
+                t["frames_since_seen"] += 1
+                t["frames"].append((now, None))
+        for di, d in enumerate(found):
+            if di not in used_d:
+                self.tracks.append({
+                    "id": self._next_id, "box": d.box, "score": d.score, "candidates": list(d.candidates or []),
+                    "first_seen": now, "last_seen": now, "frames_since_seen": 0, "frames": [(now, d.label)],
+                    "held": Debounce("UNKNOWN", self.held_frames, self.held_s),
+                })
+                ids[di] = self._next_id
+                self._next_id += 1
+        cutoff = now - self.window_s
+        for t in self.tracks:
+            t["frames"] = [f for f in t["frames"] if f[0] >= cutoff]
+            raw = "HELD" if any(_overlaps(h, t["box"]) for h in hands or []) else "UNKNOWN"
+            if hands is not None:
+                t["held"].update(raw, now)
+        # Gone: not seen once in the whole window.
+        self.tracks = [t for t in self.tracks if any(label for _, label in t["frames"])]
+        self._now = now
+        return ids
+
+    def _view(self, t: dict) -> dict:
+        labels = [label for _, label in t["frames"] if label]
+        # The name it was given most often lately: a pen/pencil flicker does not rename it.
+        label = max(set(labels), key=lambda n: (labels.count(n), n == labels[-1])) if labels else ""
+        hits = len(labels)
+        looked = len(t["frames"])
+        return {
+            "id": t["id"],
+            "label": label,
+            "box": t["box"],
+            "score": round(t["score"], 3),
+            "ambiguous_candidates": [c for c in t["candidates"] if c != label],
+            "is_fresh": t["frames_since_seen"] == 0,
+            "frames_since_seen": t["frames_since_seen"],
+            "ratio": round(hits / looked, 3) if looked else 0.0,
+            "held": t["held"].value,
+        }
+
+    def objects(self) -> list[dict]:
+        return [self._view(t) for t in self.tracks]
+
+    def is_stable(self, t: dict) -> bool:
+        labels = sum(1 for _, label in t["frames"] if label)
+        looked = len(t["frames"])
+        old_enough = self._now - t["first_seen"] >= self.min_ratio * self.window_s - 1e-9
+        return (
+            looked > 0
+            and labels / looked >= self.min_ratio
+            and old_enough
+            and t["frames_since_seen"] <= self.max_gap
+        )
+
+    def stable_objects(self) -> list[dict]:
+        return [self._view(t) for t in self.tracks if self.is_stable(t)]
+
+
+def fresh_count(objects: list[dict]) -> int:
+    """How many things are in view right now: only boxes seen this very frame
+    (`frames_since_seen == 0`). A box shown a little longer for looks never counts."""
+    return sum(1 for o in objects if o.get("is_fresh") and o.get("frames_since_seen", 1) == 0)
+
+
+# ------------------------------------------------------------------ frames from a camera or a file
+
+def is_camera_source(source: str) -> bool:
+    """Anything but the screen: a camera, a stream or a video file."""
+    return bool(source and source.strip() and source.strip().lower() not in ("screen", "grim"))
+
+
+def may_ask_model(settings: Settings, source: str) -> bool:
+    """Whether a frame may be sent to the model at all. Never in camera
+    mode, whatever the configuration says: a camera's frames stay here."""
+    return settings.ask_model and not is_camera_source(source)
+
+
+# Set while frames come from a camera: ask_model refuses, as a last guard.
+LOCAL_ONLY = threading.Event()
+
+
+def open_capture(source: str):
+    """cv2.VideoCapture for /dev/videoN, a camera index, a URL or a file."""
+    import cv2
+
+    s = source.strip()
+    if s.isdigit():
+        cap = cv2.VideoCapture(int(s))
+    elif m := re.fullmatch(r"/dev/video(\d+)", s):
+        cap = cv2.VideoCapture(int(m.group(1)), cv2.CAP_V4L2)
+    else:
+        cap = cv2.VideoCapture(s)
+    if not cap.isOpened():
+        raise RuntimeError(f"cannot open video source {source!r}")
+    return cap
+
+
+class CameraFeed:
+    """The newest frame of a camera, stream or file, read on its own thread,
+    so a slow detector never makes the picture lag (a stream is not left to
+    buffer old frames). A file plays at its own rate and loops."""
+
+    def __init__(self, source: str):
+        import cv2
+
+        self.source = source
+        self.cap = open_capture(source)
+        self.is_file = Path(source).is_file()
+        fps = self.cap.get(cv2.CAP_PROP_FPS) or 0.0
+        self.frame_s = 1.0 / fps if self.is_file and 1.0 <= fps <= 240.0 else 0.0
+        self.frame = None
+        self.lock = threading.Lock()
+        self.running = True
+        self.got = threading.Event()
+        threading.Thread(target=self._read, name="camera", daemon=True).start()
+        if not self.got.wait(10):
+            self.close()
+            raise RuntimeError(f"no frame from {source!r}")
+
+    def _read(self) -> None:
+        import cv2
+
+        while self.running:
+            t0 = time.monotonic()
+            ok, frame = self.cap.read()
+            if not ok:
+                if self.is_file:
+                    self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    continue
+                time.sleep(0.05)
+                continue
+            with self.lock:
+                self.frame = frame
+            self.got.set()
+            if self.frame_s:
+                time.sleep(max(0.0, self.frame_s - (time.monotonic() - t0)))
+
+    def size(self) -> Box:
+        with self.lock:
+            h, w = self.frame.shape[:2]
+        return (0.0, 0.0, float(w), float(h))
+
+    def latest(self):
+        with self.lock:
+            return self.frame
+
+    def grab(self, region: Box):
+        frame = self.latest()
+        x, y, w, h = (int(round(v)) for v in region)
+        return frame[max(0, y) : y + h, max(0, x) : x + w]
+
+    def close(self) -> None:
+        self.running = False
+        try:
+            self.cap.release()
+        except Exception:
+            pass
+
+
+AMBER = (0, 191, 255)  # BGR
+ORANGE = (13, 115, 255)
+GREEN = (90, 200, 60)
+
+
+def draw_viewer(frame, message: dict):
+    """The camera viewer's picture: the frame with the same boxes, tags and
+    HUD that `sankalpa overlay` draws on the screen, read from the same
+    `tracks` message (its coordinates are the frame's pixels)."""
+    import cv2
+
+    image = frame.copy()
+    for b in message.get("boxes", []):
+        x, y, w, h = (int(round(b[k])) for k in ("x", "y", "w", "h"))
+        color = AMBER if b.get("verify") else ORANGE
+        if b.get("fresh") is False:
+            # Kept a moment for looks only (not counted): a thin, dim outline.
+            cv2.rectangle(image, (x, y), (x + w, y + h), tuple(c // 2 for c in color), 1)
+            continue
+        cv2.rectangle(image, (x, y), (x + w, y + h), (0, 0, 0), 5)
+        cv2.rectangle(image, (x, y), (x + w, y + h), color, 3)
+        tag = b.get("label", "")
+        if b.get("verify"):
+            tag += "  VERIFY: " + " / ".join(b.get("candidates", []))
+        if b.get("held") == "HELD":
+            tag += "  HELD"
+        if tag:
+            (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+            ty = y - 8 if y - th - 12 >= 0 else y + h + th + 8
+            cv2.rectangle(image, (x, ty - th - 6), (x + tw + 10, ty + 6), color, -1)
+            cv2.putText(image, tag, (x + 5, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (13, 13, 13), 2, cv2.LINE_AA)
+    hud = message.get("hud")
+    if hud:
+        text = hud_text(hud)
+        clear = hud.get("tray_clear")
+        color = GREEN if clear else AMBER if clear is not None else ORANGE
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+        cv2.rectangle(image, (12, 12), (12 + tw + 20, 12 + th + 20), (20, 20, 20), -1)
+        cv2.rectangle(image, (12, 12), (12 + tw + 20, 12 + th + 20), color, 2)
+        cv2.putText(image, text, (22, 22 + th), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 240, 240), 2, cv2.LINE_AA)
+    return image
+
+
+def hud_text(hud: dict) -> str:
+    """The HUD line: what is counted, and the tray state (rs/src/gui/mod.rs says it the same way)."""
+    n = hud.get("count", 0)
+    parts = [f"{n} OBJECT{'S' if n != 1 else ''}"]
+    if hud.get("verify"):
+        parts.append(f"{hud['verify']} TO VERIFY")
+    clear = hud.get("tray_clear")
+    if clear is not None:
+        parts.append("TRAY CLEAR" if clear else "HANDS IN FRAME")
+    return "  |  ".join(parts)
 
 
 # ------------------------------------------------------------------ asking the model
@@ -278,6 +700,8 @@ def ask_model(jpeg: bytes, width: int, height: int, names: list[str], timeout: f
     import base64
     import urllib.request
 
+    if LOCAL_ONLY.is_set():
+        raise RuntimeError("camera mode: no frame leaves this computer")
     endpoint = model_endpoint()
     if endpoint is None:
         raise RuntimeError("no OpenAI-compatible model with a key in config/config.toml")
@@ -374,6 +798,23 @@ class Tracker:
         self.ready = threading.Event()
         self.error = ""
         self.last_conf: list[float] = []
+        # Where frames come from ("" the screen), and the open camera, if any.
+        self.source = settings.source
+        self.feed: CameraFeed | None = None
+        self.classes: list[str] = []  # what the detector is asked for: the names, and "hand"
+        self.consensus = self.new_consensus()
+        self.tray = TrayClear(settings.tray_clear_s)
+        self.snapshot: dict = {}  # the last frame's counts, for `status`
+        self.viewer_message: dict = {}
+
+    def new_consensus(self) -> Consensus:
+        s = self.settings
+        return Consensus(s.consensus_window_s, s.consensus_min_ratio, s.consensus_max_gap,
+                         held_frames=s.hand_debounce_frames, held_s=s.hand_debounce_s)
+
+    @property
+    def camera(self) -> bool:
+        return is_camera_source(self.source)
 
     def load(self) -> None:
         try:
@@ -395,20 +836,33 @@ class Tracker:
 
     # -- commands
 
-    def track(self, names: list[str]) -> dict:
+    def track(self, names: list[str], source: str | None = None) -> dict:
         self.ready.wait(180)
         if self.model is None:
             return {"ok": False, "error": self.error or "the models are still loading"}
         t0 = time.perf_counter()
+        classes = list(names)
+        if self.settings.watch_hands and HAND not in classes:
+            classes.append(HAND)
         with self.lock:
-            self.model.set_classes(names, self.model.get_text_pe(names))
+            if source is not None:
+                self.source = source
+            if self.camera:
+                LOCAL_ONLY.set()  # before any frame of it is read
+                try:
+                    self.open_source()  # a camera that cannot be opened is said now
+                except Exception as exc:
+                    return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            self.model.set_classes(classes, self.model.get_text_pe(classes))
             self.model.predictor = None  # built again for the new classes
             self.names = list(names)
+            self.classes = classes
             self.generation += 1
             self.active = True
             self.started = self.last_use = time.monotonic()
-        log(f"tracking {names} (words encoded in {(time.perf_counter() - t0) * 1000:.0f} ms)")
-        return {"ok": True, "tracking": names}
+        where = f"camera {self.source!r}, local only" if self.camera else "the screen"
+        log(f"tracking {names} in {where} (words encoded in {(time.perf_counter() - t0) * 1000:.0f} ms)")
+        return {"ok": True, "tracking": names, "source": self.source or "screen", "local_only": self.camera or not self.settings.ask_model}
 
     def stop(self) -> dict:
         with self.lock:
@@ -421,6 +875,15 @@ class Tracker:
             log("stopped")
         return {"ok": True, "tracking": []}
 
+    def clear_focus(self) -> dict:
+        """"Clear focus" / "show all" / "reset view", said: nothing is singled
+        out any more. Tracking stops, the counts start over, and every drawing
+        on the screen goes, so no one has to click anything."""
+        reply = self.stop()
+        self.send_overlay('{"shape": "clear"}\n')
+        log("focus cleared")
+        return {**reply, "focus": None}
+
     def status(self) -> dict:
         return {
             "ok": True,
@@ -429,15 +892,26 @@ class Tracker:
             "tracking": self.names if self.active else [],
             "fps": round(self.fps, 1),
             "found": self.found,
+            "source": self.source or "screen",
+            "local_only": self.camera or not self.settings.ask_model,
+            **(self.snapshot if self.active else {}),
         }
 
     # -- the loop
 
-    def show(self, tracks: list[tuple[str, Box]]) -> None:
-        message = overlay_message(tracks).encode()
+    def show(self, tracks: list, hud: dict | None = None) -> None:
+        line = overlay_message(tracks, hud)
+        if self.camera:
+            # The boxes are in the camera picture's pixels: the viewer draws them.
+            self.viewer_message = json.loads(line)
+            return
+        self.send_overlay(line, start=bool(tracks or hud))
+
+    def send_overlay(self, line: str, start: bool = False) -> None:
+        message = line.encode()
         for _ in range(2):
             if self.overlay is None or self.overlay.poll() is not None:
-                if not tracks:
+                if not start:
                     return
                 self.overlay = subprocess.Popen(
                     overlay_command(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -450,23 +924,119 @@ class Tracker:
                 self.overlay = None
 
     def grab(self, region: Box):
+        if self.feed is not None:
+            return self.feed.grab(region)
         return grab_screen(region)
 
-    def detect(self, image, region: Box, size: int) -> list[tuple[str, Box]]:
+    def detect(self, image, region: Box, size: int) -> list[Detection]:
+        """Every box with its score, hands included. The detector's own NMS
+        is per name, so one thing can come back under several names: room
+        is left for those (max_det), and `dedup` makes them one."""
         with self.lock:
-            names = list(self.names)
+            classes = list(self.classes or self.names)
             result = self.model.predict(
-                image, imgsz=size, conf=self.settings.confidence, verbose=False, max_det=self.settings.max_boxes
+                image, imgsz=size, conf=self.settings.confidence, verbose=False, max_det=self.settings.max_boxes * 4
             )[0]
         # Buffer pixels to global points (a HiDPI grab is larger than its region).
         kx = region[2] / image.shape[1]
         ky = region[3] / image.shape[0]
-        found: list[tuple[str, Box]] = []
-        self.last_conf = [round(c, 2) for c in result.boxes.conf.tolist()]
-        for (x1, y1, x2, y2), cls in zip(result.boxes.xyxy.tolist(), result.boxes.cls.tolist()):
-            label = names[int(cls)] if int(cls) < len(names) else "object"
-            found.append((label, (region[0] + x1 * kx, region[1] + y1 * ky, (x2 - x1) * kx, (y2 - y1) * ky)))
+        found: list[Detection] = []
+        confs = result.boxes.conf.tolist()
+        self.last_conf = [round(c, 2) for c in confs]
+        for (x1, y1, x2, y2), cls, conf in zip(result.boxes.xyxy.tolist(), result.boxes.cls.tolist(), confs):
+            label = classes[int(cls)] if int(cls) < len(classes) else "object"
+            box = (region[0] + x1 * kx, region[1] + y1 * ky, (x2 - x1) * kx, (y2 - y1) * ky)
+            found.append(Detection(label, box, float(conf)))
         return found
+
+    def count(self, raw: list[Detection], region: Box, whole: bool) -> tuple[list[Detection], list[tuple], dict]:
+        """One frame's detections -> (the objects, their overlay extras, the
+        HUD). Counting reads only this frame's detections and the consensus
+        built from earlier fresh ones; never a box kept on screen for looks."""
+        s = self.settings
+        now = time.monotonic()
+        hands = [d.box for d in raw if d.label == HAND] if s.watch_hands else None
+        things = [d for d in raw if d.label != HAND or HAND in self.names]
+        found = dedup(things, s.dedup_iou, s.ambiguity_margin)[: s.max_boxes]
+        ids = self.consensus.update(now, found, region=None if whole else region, hands=hands)
+        views = {o["id"]: o for o in self.consensus.objects()}
+        extras = []
+        for d, i in zip(found, ids):
+            extra: dict = {}
+            if d.candidates:
+                extra.update(verify=True, candidates=d.candidates)
+            if hands is not None and views.get(i, {}).get("held") == "HELD":
+                extra["held"] = "HELD"
+            extras.append(extra)
+        stable = self.consensus.stable_objects()
+        hud: dict = {"count": len(stable), "fresh": fresh_count(list(views.values()))}
+        if any(o["ambiguous_candidates"] for o in stable):
+            hud["verify"] = sum(1 for o in stable if o["ambiguous_candidates"])
+        if hands is not None and whole:
+            # Only a frame of the whole scene can say no hand is in it.
+            self.tray.update(len(hands), now)
+        if hands is not None:
+            hud["tray_clear"] = self.tray.value
+        self.snapshot = {
+            "count": hud["count"],
+            "fresh_count": hud["fresh"],
+            "stable_objects": [{**o, "box": [round(v, 1) for v in o["box"]]} for o in stable],
+            "hands": len(hands) if hands is not None else None,
+            "tray_clear": self.tray.value if hands is not None else None,
+        }
+        return found, extras, hud
+
+    # -- camera mode
+
+    def open_source(self) -> Box | None:
+        """Open the camera for camera mode (closing one no longer wanted);
+        the picture's size stands in for the screen. None: the screen."""
+        if self.feed is not None and self.feed.source != self.source:
+            self.close_feed()
+        if not self.camera:
+            LOCAL_ONLY.clear()
+            return None
+        LOCAL_ONLY.set()
+        if self.feed is None:
+            self.feed = CameraFeed(self.source)
+            threading.Thread(target=self.view, args=(self.feed,), name="viewer", daemon=True).start()
+            log(f"camera {self.source!r} open, {self.feed.size()[2]:.0f}x{self.feed.size()[3]:.0f}; nothing is sent anywhere")
+        return self.feed.size()
+
+    def close_feed(self) -> None:
+        if self.feed is not None:
+            self.feed.close()
+            self.feed = None
+            self.viewer_message = {}
+
+    def view(self, feed: CameraFeed) -> None:
+        """The camera viewer, on its own thread at the camera's pace (~30/s),
+        however fast the detector goes: the newest frame with the newest boxes."""
+        if not IS_WINDOWS:
+            if not os.environ.get("DISPLAY"):
+                # OpenCV's Qt draws through X only, and a Qt that cannot start
+                # ends the whole process: count without a picture instead.
+                log("no X display (DISPLAY) for the camera viewer: counting without a picture")
+                return
+            os.environ["QT_QPA_PLATFORM"] = "xcb"  # the only platform OpenCV's Qt has
+        import cv2
+
+        title = "Sankalpa camera"
+        try:
+            cv2.namedWindow(title, cv2.WINDOW_NORMAL)
+            while feed.running and self.feed is feed:
+                frame = feed.latest()
+                if frame is not None:
+                    cv2.imshow(title, draw_viewer(frame, self.viewer_message or {}))
+                cv2.waitKey(30)
+        except Exception as exc:
+            log(f"viewer failed: {type(exc).__name__}: {exc}")
+        finally:
+            try:
+                cv2.destroyWindow(title)
+                cv2.waitKey(1)
+            except Exception:
+                pass
 
     # -- the model finds it, a visual tracker follows it
 
@@ -494,6 +1064,8 @@ class Tracker:
     def locate(self, screen: Box, names: list[str]) -> list[tuple[str, Box]]:
         """Where the model sees the things on the whole screen (sent at a
         reduced size), in global points."""
+        if not may_ask_model(self.settings, self.source):
+            raise RuntimeError("asking the model is off here")
         scale = min(1.0, 1280.0 / screen[2])
         jpeg, w, h = self.grab_jpeg(screen, scale)
         return [
@@ -649,9 +1221,14 @@ class Tracker:
         generation = -1
         searching_since = asked = 0.0
         screen: Box = (0.0, 0.0, 1920.0, 1080.0)
+        camera_screen: Box | None = None
         while True:
             if not self.active:
                 tracks, misses = [], 0
+                if self.feed is not None:
+                    with self.lock:  # not one `track` has just opened
+                        if not self.active:
+                            self.close_feed()  # a camera is on only while something is tracked
                 if time.monotonic() - self.last_use > self.settings.idle_exit_s:
                     log("idle: leaving")
                     os._exit(0)
@@ -660,12 +1237,28 @@ class Tracker:
             if generation != self.generation:
                 generation = self.generation
                 tracks, misses, turn, noted = [], 0, 0, 0.0
-                searching_since, asked = time.monotonic(), 0.0
+                searching_since, asked, blank_asks = time.monotonic(), 0.0, 0
+                self.consensus = self.new_consensus()
+                self.tray = TrayClear(self.settings.tray_clear_s)
+                self.snapshot = {}
                 try:
-                    _, screen = focused_monitor()
+                    camera_screen = self.open_source()
                 except Exception as exc:
-                    log(f"hyprctl failed: {exc}")
-                windows = visible_windows(screen)
+                    log(f"camera failed: {type(exc).__name__}: {exc}")
+                    self.error = str(exc)
+                    self.stop()
+                    continue
+                if camera_screen is not None:
+                    screen, windows = camera_screen, []
+                else:
+                    try:
+                        _, screen = focused_monitor()
+                    except Exception as exc:
+                        log(f"hyprctl failed: {exc}")
+                    windows = visible_windows(screen)
+                ask_allowed = may_ask_model(self.settings, self.source)
+                if self.camera and self.settings.ask_model:
+                    log("camera mode: tracker_ask_model is ignored, no frame leaves this computer")
             if time.monotonic() - self.started > self.settings.timeout_s:
                 log("time is up")
                 self.stop()
@@ -674,41 +1267,51 @@ class Tracker:
             try:
                 # Lost for a few frames: look at the whole screen again.
                 following = bool(tracks) and misses < 4
-                if following:
+                if camera_screen is not None:
+                    # A camera picture is small: look at all of it every time,
+                    # so hands anywhere in it are seen (TRAY CLEAR).
+                    region = screen
+                    size = self.settings.follow_size if following else self.settings.search_size
+                elif following:
                     region, size = search_window([b for _, b in tracks], screen), self.settings.follow_size
                 else:
                     # Searching: each window in turn, then the whole screen.
                     turn += 1
-                    if turn % 20 == 0:
+                    if turn % 20 == 0 and camera_screen is None:
                         windows = visible_windows(screen)
                     spots = [(w, self.settings.window_size) for w in windows] + [(screen, self.settings.search_size)]
                     region, size = spots[turn % len(spots)]
-                found = self.detect(self.grab(region), region, size)
+                raw = self.detect(self.grab(region), region, size)
             except Exception as exc:
                 log(f"frame failed: {type(exc).__name__}: {exc}")
                 time.sleep(0.3)
                 continue
             if generation != self.generation:
                 continue  # a new request came in meanwhile
+            found, extras, hud = self.count(raw, region, whole=region == screen)
             if found:
-                tracks = smooth(tracks, found)
+                smoothed = smooth([(label, b) for label, b, *_ in tracks], [(d.label, d.box) for d in found])
+                tracks = [(label, b, extra) for (label, b), extra in zip(smoothed, extras)]
                 misses = 0
+                blank_asks = 0  # the thing is on screen: no need to back off
                 searching_since = time.monotonic()
-                self.show(tracks)
+                self.show(tracks, hud)
             else:
                 misses += 1
-                if misses == 4:
+                if misses >= 4:
                     tracks = []
-                    self.show([])
+                # For looks only, the last boxes stay a few frames, marked not
+                # fresh (drawn faded); the HUD's count never includes them.
+                self.show([(label, b, {**(rest[0] if rest else {}), "fresh": False}) for label, b, *rest in tracks], hud)
             self.found = len(found)
             dt = time.perf_counter() - t0
             self.fps = 0.8 * self.fps + 0.2 * (1.0 / dt) if self.fps else 1.0 / dt
             now = time.monotonic()
             if (
                 not tracks
-                and self.settings.ask_model
+                and ask_allowed
                 and now - searching_since > self.settings.ask_after_s
-                and now - asked > self.settings.recheck_s
+                and now - asked > ask_interval(self.settings.recheck_s, blank_asks)
             ):
                 # The detector does not know this thing: ask Sankalpa's model.
                 try:
@@ -718,18 +1321,30 @@ class Tracker:
                     if seeds and generation == self.generation:
                         self.follow_visual(generation, screen, seeds)
                         searching_since = time.monotonic()
+                        blank_asks = 0
+                    else:
+                        # An empty answer usually means the thing is not on
+                        # screen: back off before spending another request.
+                        blank_asks += 1
+                        log(f"the model found nothing; next ask in {ask_interval(self.settings.recheck_s, blank_asks):.0f}s")
                 except Exception as exc:
                     log(f"asking the model failed: {type(exc).__name__}: {exc}")
+                    blank_asks += 1
                 asked = time.monotonic()
             if time.monotonic() - noted > 2.0:
                 noted = time.monotonic()
                 where = "following" if following else "searching"
-                boxes = [(label, [round(v) for v in b]) for label, b in found]
-                log(f"{where} {self.fps:.1f}/s region={[round(v) for v in region]} found={boxes} conf={self.last_conf}")
+                boxes = [(d.label, [round(v) for v in d.box], *(d.candidates or [])) for d in found]
+                log(
+                    f"{where} {self.fps:.1f}/s region={[round(v) for v in region]} found={boxes} conf={self.last_conf}"
+                    f" counted={hud.get('count')} tray_clear={hud.get('tray_clear')}"
+                )
 
 
-def serve() -> int:
+def serve(source: str | None = None) -> int:
     settings = load_settings()
+    if source is not None:
+        settings.source = source
     try:
         client_socket().close()
         print("the tracker daemon is already running", file=sys.stderr)
@@ -759,9 +1374,13 @@ def serve() -> int:
                     cmd = request.get("cmd")
                     if cmd == "track":
                         names = [str(n)[:60] for n in request.get("names", []) if str(n).strip()][:8]
-                        reply = tracker.track(names) if names else {"ok": False, "error": "nothing to track"}
+                        source = request.get("source")
+                        source = str(source).strip()[:500] if source is not None else None
+                        reply = tracker.track(names, source) if names else {"ok": False, "error": "nothing to track"}
                     elif cmd == "stop":
                         reply = tracker.stop()
+                    elif cmd == "clear_focus":
+                        reply = tracker.clear_focus()
                     elif cmd == "status":
                         reply = tracker.status()
                     elif cmd == "warm":
@@ -774,7 +1393,10 @@ def serve() -> int:
                         reply = {"ok": False, "error": f"unknown command {cmd!r}"}
                 except Exception as exc:
                     reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-                conn.sendall((json.dumps(reply) + "\n").encode())
+                try:
+                    conn.sendall((json.dumps(reply) + "\n").encode())
+                except OSError:
+                    pass  # the client gave up waiting (a model still loading): not a reason to leave
     finally:
         server.close()
         if path is not None:
@@ -786,7 +1408,9 @@ def serve() -> int:
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--daemon"]:
-        return serve()
+        # --source /dev/video0 | rtsp://... | a video file | screen
+        source = argv[argv.index("--source") + 1] if "--source" in argv[:-1] else None
+        return serve(source)
     print(__doc__)
     return 2
 
