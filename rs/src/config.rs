@@ -12,6 +12,9 @@ pub struct Config {
     pub keyword_meaning: String,
     pub aliases: Vec<String>,
     pub whisper_model: String,
+    /// Words Whisper is led to expect, as a short natural sentence
+    /// ("{keyword}" is replaced by the wake word). Empty: the built-in one.
+    pub whisper_initial_prompt: String,
     pub language: String,
     pub cpu_threads: i32,
     pub freefall_mode: String,
@@ -45,6 +48,7 @@ impl Default for Config {
             .map(String::from)
             .to_vec(),
             whisper_model: "base".into(),
+            whisper_initial_prompt: String::new(),
             language: "en".into(),
             cpu_threads: 4,
             freefall_mode: "dry-run".into(),
@@ -88,6 +92,27 @@ impl Config {
         }
     }
 
+    /// Whisper's initial prompt. A sentence, as speech is, works better than
+    /// a bare list of keywords: a list leads the smaller models to drop the
+    /// start of what was said. Kept short (Whisper reads ~220 tokens of it).
+    pub fn whisper_prompt(&self) -> String {
+        let title = self.title();
+        let set = self.whisper_initial_prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+        if set.is_empty() {
+            return format!("{title}. Hey {title}. Open, click, search, scroll, type, close, show, answer.");
+        }
+        let prompt = set.replace("{keyword}", &title);
+        match prompt.char_indices().nth(400) {
+            // Cut at the last sentence end (or word) before the limit.
+            Some((cut, _)) => {
+                let head = &prompt[..cut];
+                let end = head.rfind(['.', '!', '?']).map(|i| i + 1).or_else(|| head.rfind(' ')).unwrap_or(cut);
+                head[..end].trim().to_string()
+            }
+            None => prompt,
+        }
+    }
+
     /// The wake word as a title: "Sankalpa".
     pub fn title(&self) -> String {
         let mut chars = self.keyword.chars();
@@ -111,5 +136,18 @@ mod tests {
         assert_eq!(cfg.title(), "Jarvis");
         assert_eq!(cfg.action_mode, "drive");
         assert!(Config::parse("keyword = [").is_err());
+    }
+
+    #[test]
+    fn whisper_is_given_a_sentence() {
+        let cfg = Config::parse("whisper_initial_prompt = \"\"\"{keyword}, track the Metzenbaum scissors\n  and the DeBakey forceps.\"\"\"\n").unwrap();
+        assert_eq!(cfg.whisper_prompt(), "Sankalpa, track the Metzenbaum scissors and the DeBakey forceps.");
+        // Unset: the built-in prompt, as before.
+        assert!(Config::default().whisper_prompt().starts_with("Sankalpa. Hey Sankalpa."));
+        // Too long: cut at a sentence end.
+        let long = format!("{}Last words.", "Sankalpa, count the tray. ".repeat(20));
+        let cfg = Config { whisper_initial_prompt: long, ..Config::default() };
+        let prompt = cfg.whisper_prompt();
+        assert!(prompt.len() <= 400 && prompt.ends_with("tray."), "{prompt}");
     }
 }

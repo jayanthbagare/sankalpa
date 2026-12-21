@@ -28,6 +28,11 @@ aliases = [
 # Offline local Whisper model (whisper.cpp; models/ggml-<name>.bin, downloaded at the first start)
 # Options: "tiny", "base", "small"
 whisper_model = "base"
+# What Whisper is led to expect, as a short natural sentence ("{keyword}" is
+# the wake word). A sentence works better than a bare list of keywords, which
+# makes the smaller models drop the start of what was said. Empty: the
+# built-in prompt. Try one on a recording: `sankalpa listen --file x.wav`.
+whisper_initial_prompt = "{keyword}, track the Metzenbaum scissors, the DeBakey forceps and the Kocher clamp, then count the tray."
 language = "en"
 cpu_threads = 4
 
@@ -119,3 +124,28 @@ tracker_watch_hands = true
 tracker_hand_debounce_frames = 5
 tracker_hand_debounce_s = 0.3
 tracker_tray_clear_s = 1.0
+
+# Instruments taught by showing (`sankalpa enroll`, "Sankalpa, enroll new
+# instrument"): kept in state/instruments/ (index.json, editable), the active
+# kit's prompts in models/tray_profile.npz. No training: each instrument is
+# 3-5 camera views (tracker_enroll_shots). While one is enrolled the detector
+# looks for any of tracker_enroll_prompts to find its outline.
+tracker_enroll_shots = 4
+tracker_enroll_prompts = "surgical instrument, scissors, forceps, clamp, tool, utensil"
+# The look-alike verifier (frozen DINOv2, downloaded once to ~/.cache/torch):
+# runs on settled instruments and count snapshots only. A name is VERIFIED when
+# its score (tracker_verify_w_full x whole instrument + tracker_verify_w_tip x
+# its tip, less up to tracker_verify_w_length when its length is
+# tracker_length_tolerance_mm off) is at least tracker_verify_floor and beats
+# the runner-up by tracker_verify_margin; otherwise the box says UNVERIFIED.
+tracker_verifier = true
+tracker_verify_floor = 0.60
+tracker_verify_margin = 0.04
+tracker_verify_w_full = 0.4
+tracker_verify_w_tip = 0.6
+tracker_verify_w_length = 0.15
+tracker_length_tolerance_mm = 20.0
+tracker_verify_every_s = 8.0
+# Side, in mm, of an ArUco marker (DICT_4X4_50) lying on the mat, for
+# measuring lengths; 0: no marker, lengths are not used.
+tracker_aruco_marker_mm = 0.0

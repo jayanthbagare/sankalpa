@@ -233,5 +233,328 @@ class LocalOnly(unittest.TestCase):
         self.assertEqual((s.ask_model, s.max_boxes, s.watch_hands), (False, 6, True))
 
 
+# ------------------------------------------------------------------ instruments (need numpy and OpenCV:
+# run with .venv-track/bin/python; the plain system Python skips them)
+
+try:
+    import cv2
+    import numpy as np
+
+    import instruments as ins
+except ImportError:  # pragma: no cover
+    np = None
+
+needs_cv = unittest.skipIf(np is None, "numpy / OpenCV not installed (use .venv-track/bin/python)")
+MODEL = Path(__file__).resolve().parent.parent / "models" / "yoloe-11s-seg.pt"
+
+
+def unit(seed: int, d: int = 512):
+    v = np.random.default_rng(seed).normal(size=d).astype(np.float32)
+    return v / np.linalg.norm(v)
+
+
+def wedge(angle: float = 0.0, flip: bool = False, size: int = 400):
+    """A synthetic instrument: wide ring end, narrow tip end, at `angle` degrees.
+    Returns (image, mask): the tip end is painted bright so it can be found."""
+    mask = np.zeros((size, size), np.uint8)
+    pts = np.array([[60, 170], [60, 230], [340, 205], [340, 195]], np.int32)  # wide at x=60, tip at x=340
+    if flip:
+        pts[:, 0] = size - pts[:, 0]
+    cv2.fillPoly(mask, [pts], 255)
+    image = np.full((size, size, 3), 40, np.uint8)
+    image[mask > 0] = (180, 180, 180)
+    tip_x = 340 if not flip else size - 340
+    cv2.circle(image, (tip_x - (15 if not flip else -15), 200), 6, (0, 0, 255), -1)  # a red mark near the tip
+    rot = cv2.getRotationMatrix2D((size / 2, size / 2), angle, 1.0)
+    return cv2.warpAffine(image, rot, (size, size), borderValue=(40, 40, 40)), cv2.warpAffine(mask, rot, (size, size), flags=cv2.INTER_NEAREST)
+
+
+@needs_cv
+class Enrolment(unittest.TestCase):
+    def test_views_are_normalised_then_averaged(self):
+        a, b = unit(1), unit(2)
+        # A view's scale (brightness, size) must not weigh more.
+        avg = ins.average_embeddings([a * 10.0, b.reshape(1, 1, -1) * 0.1])
+        want = (a + b) / np.linalg.norm(a + b)
+        np.testing.assert_allclose(avg, want, atol=1e-6)
+        self.assertAlmostEqual(float(np.linalg.norm(avg)), 1.0, places=5)
+        with self.assertRaises(ValueError):
+            ins.average_embeddings([])
+
+    def test_enroll_instrument_takes_three_to_five_views_at_the_live_size(self):
+        seen = []
+
+        def fake_vpe(model, image, box, imgsz):
+            seen.append(imgsz)
+            return unit(len(seen)).reshape(1, 1, -1)
+
+        shots = [(None, [0, 0, 10, 10])] * 4
+        out = t.enroll_instrument(None, shots, 640, embed=fake_vpe)
+        self.assertEqual(seen, [640] * 4)
+        np.testing.assert_allclose(out, ins.average_embeddings([unit(k) for k in (1, 2, 3, 4)]), atol=1e-6)
+        for n in (2, 6):
+            with self.assertRaises(ValueError):
+                t.enroll_instrument(None, [(None, [0, 0, 1, 1])] * n, 640, embed=fake_vpe)
+
+    def test_the_profile_maps_classes_to_instruments(self):
+        emb, names, classes = ins.build_profile({"metz": unit(1), "kocher": unit(2)}, ["kocher", "metz", "absent"])
+        self.assertEqual((emb.shape, emb.dtype), ((1, 2, 512), np.float32))
+        self.assertEqual(names, ["object0", "object1"])
+        self.assertEqual(classes, {"0": "kocher", "1": "metz"})
+
+    def test_checkpoint_must_be_promptable_seg(self):
+        self.assertEqual(t.promptable_checkpoint("yoloe-11l-seg.pt"), "yoloe-11l-seg.pt")
+        for bad in ("yoloe-11s-seg-pf.pt", "yoloe-11s.pt", "yolo11n.pt"):
+            self.assertEqual(t.promptable_checkpoint(bad), "yoloe-11s-seg.pt", bad)
+
+    @unittest.skipUnless(MODEL.is_file(), "models/yoloe-11s-seg.pt not downloaded")
+    def test_real_views_are_saved_and_reloaded_through_yoloe(self):
+        """The real thing: VPEs from YOLOE on a picture, averaged, saved with
+        save_prompt_embeddings, read back with load_prompt_embeddings."""
+        import os
+        import tempfile
+
+        import ultralytics
+        from ultralytics import YOLOE
+
+        here = os.getcwd()
+        os.chdir(MODEL.parent)
+        try:
+            model = YOLOE(str(MODEL))
+        finally:
+            os.chdir(here)
+        image = cv2.imread(str(Path(ultralytics.__file__).parent / "assets" / "zidane.jpg"))
+        tie = [437, 432, 522, 718]
+        shots = [(image, tie), (cv2.flip(image, 1), [1280 - 522, 432, 1280 - 437, 718]), (image, [440, 440, 515, 700])]
+        vpe = t.enroll_instrument(model, shots, 640)
+        self.assertEqual(vpe.shape, (512,))
+        with tempfile.TemporaryDirectory() as tmp:
+            npz, side = Path(tmp) / "tray_profile.npz", Path(tmp) / "tray_profile.json"
+            t.save_tray_profile(model, {"tie": vpe}, ["tie"], "demo_utensils", 640, npz, side)
+            fresh = YOLOE(str(MODEL))
+            profile, sidecar = t.load_tray_profile(fresh, npz, side)
+        self.assertEqual((sidecar["classes"], sidecar["imgsz"], sidecar["kit"]), ({"0": "tie"}, 640, "demo_utensils"))
+        np.testing.assert_allclose(profile["tie"].numpy(), vpe, atol=1e-6)
+        # Bound to the detector, the averaged prompt finds the tie again.
+        fresh.set_classes(["object0"], profile["tie"].reshape(1, 1, -1))
+        result = fresh.predict(image, imgsz=640, conf=0.1, verbose=False)[0]
+        self.assertTrue(any(t.iou((x1, y1, x2 - x1, y2 - y1), (437, 432, 85, 286)) > 0.5
+                            for x1, y1, x2, y2 in result.boxes.xyxy.tolist()))
+
+
+@needs_cv
+class TipCrop(unittest.TestCase):
+    def test_principal_axis_follows_the_instrument(self):
+        for angle in (0, 37, 90, 145):
+            _, mask = wedge(angle)
+            pa = ins.principal_axis(mask)
+            # Along the axis ~280 px long, across it ~60 px wide, whatever the turn.
+            self.assertAlmostEqual(pa["length"], 281, delta=6)
+            self.assertLess(pa["width"], 75)
+
+    def test_the_tip_is_the_narrow_end_turned_right(self):
+        for angle in (0, 37, 90, 145, 260):
+            for flip in (False, True):
+                image, mask = wedge(angle, flip)
+                tip = ins.tip_crop(image, mask, fraction=0.35)
+                red = (tip[:, :, 2] > 200) & (tip[:, :, 1] < 80)
+                self.assertTrue(red.any(), f"angle {angle} flip {flip}: the red tip mark is not in the tip crop")
+                # Oriented: the crop is wider than tall, and the mark is in its right half.
+                self.assertGreater(tip.shape[1], tip.shape[0])
+                self.assertGreater(np.nonzero(red)[1].mean(), tip.shape[1] / 2)
+
+    def test_turning_gives_the_same_picture(self):
+        crops = [ins.full_crop(*wedge(a, f)) for a, f in ((0, False), (73, False), (200, True))]
+        shapes = np.array([c.shape[:2] for c in crops])
+        self.assertLess(np.ptp(shapes[:, 0]), 6)
+        self.assertLess(np.ptp(shapes[:, 1]), 6)
+
+    def test_the_background_is_masked_out(self):
+        image, mask = wedge(30)
+        image[mask == 0] = (0, 255, 0)  # a green drape
+        full = ins.full_crop(image, mask)
+        green = (full[:, :, 1] == 255) & (full[:, :, 0] == 0)
+        self.assertFalse(green.any())
+
+    def test_length_needs_a_scale(self):
+        _, mask = wedge(0)
+        self.assertIsNone(ins.length_mm(mask, None))
+        self.assertAlmostEqual(ins.length_mm(mask, 2.0), 140.5, delta=3)
+
+    def test_aruco_marker_gives_the_scale(self):
+        side = 120  # px, for a 40 mm marker: 3 px per mm
+        marker = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, side)
+        mat = np.full((400, 400, 3), 255, np.uint8)
+        mat[100 : 100 + side, 100 : 100 + side] = marker[:, :, None]
+        self.assertAlmostEqual(ins.aruco_px_per_mm(mat, 40.0), 3.0, delta=0.1)
+        self.assertIsNone(ins.aruco_px_per_mm(np.full((200, 200, 3), 255, np.uint8), 40.0))
+        self.assertIsNone(ins.aruco_px_per_mm(mat, 0))
+
+
+@needs_cv
+class Verification(unittest.TestCase):
+    def banks(self):
+        return {
+            "debakey": {"full": np.stack([unit(1, 8)]), "tip": np.stack([unit(2, 8)])},
+            "adson": {"full": np.stack([unit(3, 8)]), "tip": np.stack([unit(4, 8)])},
+        }
+
+    def test_the_closest_instrument_wins_by_a_margin(self):
+        scores = ins.score_candidates(unit(1, 8), unit(2, 8), self.banks())
+        self.assertEqual(scores[0], ("debakey", 1.0))
+        v = ins.verdict(scores, floor=0.6, margin=0.04)
+        self.assertEqual((v["status"], v["instrument_id"]), ("VERIFIED", "debakey"))
+
+    def test_below_the_floor_is_unverified_not_misnamed(self):
+        v = ins.verdict([("debakey", 0.55), ("adson", 0.2)], floor=0.6, margin=0.04)
+        self.assertEqual((v["status"], v["instrument_id"], v["best_guess"]), ("UNVERIFIED", None, "debakey"))
+
+    def test_a_near_tie_is_unverified(self):
+        v = ins.verdict([("debakey", 0.82), ("adson", 0.80)], floor=0.6, margin=0.04)
+        self.assertEqual((v["status"], v["runner_up"]), ("UNVERIFIED", "adson"))
+        self.assertIn("margin", v["reason"])
+        self.assertEqual(ins.verdict([])["status"], "UNVERIFIED")
+
+    def test_tip_weighs_more_than_the_whole(self):
+        # Same handle as DeBakey, Adson's tip: the tip decides.
+        scores = dict(ins.score_candidates(unit(1, 8), unit(4, 8), {
+            "debakey": {"full": np.stack([unit(1, 8)]), "tip": np.stack([unit(2, 8)])},
+            "adson": {"full": np.stack([unit(1, 8)]), "tip": np.stack([unit(4, 8)])},
+        }))
+        self.assertGreater(scores["adson"], scores["debakey"])
+
+    def test_length_separates_look_alikes(self):
+        same = {"full": np.stack([unit(1, 8)]), "tip": np.stack([unit(2, 8)])}
+        banks = {"kelly_14cm": same, "kelly_16cm": same}
+        expected = {"kelly_14cm": 140.0, "kelly_16cm": 160.0}
+        scores = ins.score_candidates(unit(1, 8), unit(2, 8), banks, 158.0, expected)
+        self.assertEqual(scores[0][0], "kelly_16cm")
+        self.assertEqual(ins.verdict(scores, 0.6, 0.04)["status"], "VERIFIED")
+        # No scale: the two cannot be told apart, and it says so.
+        self.assertEqual(ins.verdict(ins.score_candidates(unit(1, 8), unit(2, 8), banks), 0.6, 0.04)["status"], "UNVERIFIED")
+
+
+class FakeEmbedder:
+    """Stands in for DINOv2: the instrument's mean colour (the grey the
+    background is blanked to left out), normalised."""
+
+    def embed(self, images):
+        rows = []
+        for im in images:
+            px = im.reshape(-1, 3).astype(np.float32)
+            px = px[(np.abs(px - 128).sum(axis=1) > 3)]
+            rows.append(px.mean(axis=0))
+        return ins.l2n(np.stack(rows))
+
+
+@needs_cv
+class Corrections(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.reg = ins.Registry(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_append_prototype_is_bounded(self):
+        bank = {"full": np.zeros((0, 8), np.float32), "tip": np.zeros((0, 8), np.float32)}
+        for k in range(5):
+            bank = ins.append_prototype(bank, unit(k, 8) * 3, unit(k + 10, 8), most=3)
+        self.assertEqual(bank["full"].shape, (3, 8))
+        np.testing.assert_allclose(bank["full"][-1], unit(4, 8), atol=1e-6)  # newest kept, normalised
+
+    def test_a_correction_adds_a_prototype_and_its_crops(self):
+        rec = self.reg.add_instrument("Metzenbaum scissors", ["metz", "fine scissors"], 2, "general_laparotomy", 180)
+        iid = rec["instrument_id"]
+        self.assertEqual(iid, "metzenbaum_scissors")
+        image, mask = wedge(20)
+        self.assertEqual(self.reg.append_prototype(iid, unit(1, 8), unit(2, 8), "enroll", (image, image)), 1)
+        self.assertEqual(self.reg.append_prototype(iid, unit(3, 8), unit(4, 8), "correction", (image, image)), 2)
+        again = ins.Registry(Path(self.tmp.name))  # from disk
+        self.assertEqual(again.bank(iid)["full"].shape, (2, 8))
+        refs = again.instrument(iid)["references"]
+        self.assertEqual([r["source"] for r in refs], ["enroll", "correction"])
+        self.assertTrue(all((Path(self.tmp.name) / r["full"]).is_file() for r in refs))
+
+    def test_verifier_learns_from_a_correction(self):
+        """correct_label's job: the live crop becomes a prototype; the same
+        thing seen again is then VERIFIED as that instrument."""
+        a = self.reg.add_instrument("DeBakey forceps", ["debakey"], 1)["instrument_id"]
+        b = self.reg.add_instrument("Adson forceps", ["adson"], 1)["instrument_id"]
+        settings = t.Settings(verify_floor=0.9, verify_margin=0.001)
+        v = t.Verifier(self.reg, settings, embedder=FakeEmbedder())
+        image, mask = wedge(10)
+        other = image.copy()
+        other[mask > 0] = (30, 160, 230)  # Adson: another colour
+        v.run_job({"kind": "learn", "track_id": -1, "instrument_id": b, "crop": other, "mask": mask, "source": "enroll"})
+        before = v.run_job({"kind": "verify", "track_id": 3, "crop": image, "mask": mask})
+        self.assertEqual(before["status"], "UNVERIFIED")  # nothing like it enrolled yet
+        taught = v.run_job({"kind": "learn", "track_id": 3, "instrument_id": a, "crop": image, "mask": mask})
+        self.assertEqual((taught["status"], taught["instrument_id"]), ("VERIFIED", a))
+        image2, mask2 = wedge(120)  # the same instrument, turned
+        after = v.run_job({"kind": "verify", "track_id": 3, "crop": image2, "mask": mask2})
+        self.assertEqual((after["status"], after["instrument_id"]), ("VERIFIED", a))
+        self.assertEqual(self.reg.summary()["instruments"][a]["corrections"], 1)
+
+    def test_registry_kits_aliases_and_ids(self):
+        r = self.reg
+        self.assertEqual(r.active_kit, "demo_utensils")
+        self.assertIn("general_laparotomy", r.data["kits"])
+        r.add_instrument("Kocher clamp", ["kocher"], 4, "general_laparotomy")
+        r.add_instrument("Kocher clamp", ["straight kocher"], 6, "general_laparotomy")  # the same one, updated
+        rec = r.instrument("kocher_clamp")
+        self.assertEqual((rec["spoken_aliases"], rec["default_tray_count"]), (["kocher", "straight kocher"], 6))
+        self.assertEqual(r.resolve("the Kocher"), "kocher_clamp")
+        self.assertEqual(r.resolve("Kocher Clamp"), "kocher_clamp")
+        self.assertIsNone(r.resolve("mixter"))
+        r.set_active_kit("general_laparotomy")
+        self.assertEqual(r.kit_instruments(), ["kocher_clamp"])
+        with self.assertRaises(KeyError):
+            r.set_active_kit("cardiac")
+        self.assertEqual(ins.Registry(Path(self.tmp.name)).active_kit, "general_laparotomy")
+
+
+class EnrolSteps(unittest.TestCase):
+    def frame(self, flow, now, objects, tray_clear=True, hands=0):
+        return flow.step(now, objects, tray_clear, hands)
+
+    def test_views_are_taken_one_still_instrument_at_a_time(self):
+        flow = t.EnrollFlow("metz", shots=3, settle_s=0.5)
+        tool = D("tool", (100, 100, 30, 200), 0.6, polygon=[(100, 100), (130, 100), (115, 300)])
+        # Hands in view, or two things on the mat: no view.
+        self.assertIsNone(self.frame(flow, 0.0, [tool], tray_clear=False, hands=1))
+        self.assertIsNone(self.frame(flow, 0.1, [tool, D("tool", MUG, 0.5, polygon=[(0, 0), (1, 0), (1, 1)])]))
+        self.assertIn("2 things", flow.message)
+        # Alone and still for settle_s: take it.
+        self.assertIsNone(self.frame(flow, 1.0, [tool]))
+        self.assertIsNone(self.frame(flow, 1.3, [tool]))
+        self.assertEqual(self.frame(flow, 1.6, [tool]), "capture")
+        flow.captured("view 1")
+        # The same pose again is not a new view: a hand must turn it first.
+        self.assertIsNone(self.frame(flow, 3.0, [tool]))
+        self.assertIsNone(self.frame(flow, 3.6, [tool]))
+        self.assertIn("turn or flip", flow.message)
+        self.frame(flow, 4.0, [tool], tray_clear=False, hands=1)
+        self.assertIsNone(self.frame(flow, 5.0, [tool]))
+        self.assertEqual(self.frame(flow, 5.6, [tool]), "capture")
+        flow.captured("view 2")
+        self.frame(flow, 6.0, [], tray_clear=False, hands=1)
+        self.frame(flow, 7.0, [tool])
+        self.assertEqual(self.frame(flow, 7.6, [tool]), "capture")
+        flow.captured("view 3")
+        self.assertEqual((flow.phase, len(flow.views)), ("saving", 3))
+
+    def test_no_view_without_a_clean_mask_and_shots_are_three_to_five(self):
+        flow = t.EnrollFlow("metz", shots=9)
+        self.assertEqual(flow.shots, 5)
+        self.assertEqual(t.EnrollFlow("x", shots=1).shots, 3)
+        bare = D("tool", (100, 100, 30, 200), 0.6)
+        for k in range(10):
+            self.assertIsNone(flow.step(k * 0.2, [bare], True, 0))
+        self.assertIn("outline", flow.message)
+
+
 if __name__ == "__main__":
     unittest.main()

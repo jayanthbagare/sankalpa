@@ -92,23 +92,16 @@ impl Listener {
     fn dispatch_tracking(&self, cfg: &Config, said: &str) -> bool {
         let Some(request) = track::parse(said) else { return false };
         let started = Instant::now();
-        let reply = track::send(&request.message(), request.starts_daemon());
+        let registry = crate::instruments::Registry::load();
+        let reply = track::send(&request.message_with(&registry), request.starts_daemon());
         log(&format!("tracker {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
         let title = cfg.title();
         if reply["ok"].as_bool() != Some(true) {
             let error = reply["error"].as_str().unwrap_or("see state/tracker.log");
             sound::notify(cfg, &format!("{title} · Tracking failed"), error, true);
         } else {
-            match &request {
-                track::Request::Stop => sound::notify(cfg, &format!("{title} · Tracking stopped"), "", false),
-                track::Request::ClearFocus => sound::notify(cfg, &format!("{title} · Focus cleared"), "", false),
-                track::Request::Track(names) => sound::notify(
-                    cfg,
-                    &format!("{title} · Tracking {}", names.join(", ")),
-                    "Say \"stop tracking\" or \"clear focus\" to end",
-                    false,
-                ),
-            }
+            let (heading, body) = tracking_note(&request, &reply);
+            sound::notify(cfg, &format!("{title} · {heading}"), &body, false);
         }
         sound::chime(cfg, false);
         true
@@ -181,7 +174,7 @@ impl Listener {
         let armed = was_armed || still_armed;
         let seconds = pcm.len() as f64 / RATE as f64;
         let title = cfg.title();
-        let prompt = format!("{title}. Hey {title}. Open, click, search, scroll, type, close, show, answer.");
+        let prompt = cfg.whisper_prompt();
         let started = Instant::now();
         let said = match speech.transcribe(pcm, &prompt, if armed { 0.75 } else { 0.6 }) {
             Ok(said) => said,
@@ -228,6 +221,33 @@ impl Listener {
     }
 }
 
+/// What a tracker request did, for the notification: (heading, body).
+fn tracking_note(request: &track::Request, reply: &serde_json::Value) -> (String, String) {
+    let names = |key: &str| {
+        reply[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+    };
+    match request {
+        track::Request::Stop => ("Tracking stopped".into(), String::new()),
+        track::Request::ClearFocus => ("Focus cleared".into(), String::new()),
+        track::Request::Track(_) => (format!("Tracking {}", names("tracking")), "Say \"stop tracking\" or \"clear focus\" to end".into()),
+        track::Request::Enroll(_) => (
+            format!("Enrolling {}", reply["enrolling"]["name"].as_str().unwrap_or("an instrument")),
+            reply["enrolling"]["message"].as_str().unwrap_or_default().to_string(),
+        ),
+        track::Request::Correct(n, _) => (format!("#{n} is {}", reply["name"].as_str().unwrap_or("?")), "Learned from this view".into()),
+        track::Request::Snapshot => {
+            let mut parts: Vec<String> = reply["tally"]
+                .as_object()
+                .map(|t| t.iter().map(|(k, v)| format!("{v} {k}")).collect())
+                .unwrap_or_default();
+            if let Some(missing) = reply["missing"].as_object().filter(|m| !m.is_empty()) {
+                parts.push(format!("missing: {}", missing.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", ")));
+            }
+            (format!("{} counted", reply["count"].as_u64().unwrap_or(0)), parts.join(" · "))
+        }
+    }
+}
+
 #[cfg(not(feature = "stt"))]
 pub fn main(_args: &[String]) -> i32 {
     let _ = (stt::model_path("base"), FRAME_SAMPLES, RATE);
@@ -255,8 +275,7 @@ fn hear_file(cfg: &Config, path: &str) -> i32 {
             return 1;
         }
     };
-    let title = cfg.title();
-    let prompt = format!("{title}. Hey {title}. Open, click, search, scroll, type, close, show, answer.");
+    let prompt = cfg.whisper_prompt();
     let tuning = Tuning {
         min_rms: cfg.min_rms,
         speech_ratio: cfg.speech_ratio,

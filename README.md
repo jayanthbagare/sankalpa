@@ -3,6 +3,10 @@
 All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and debug logs live in this single folder (`~/Projects/sankalpa`), with symlinks wired into the standard XDG / Omarchy / Hyprland / systemd locations so edits here take effect immediately.
 
 > **Windows:** see [`windows/README.md`](windows/README.md) (ported, not yet run on a Windows machine).
+>
+> **Clinical teams:** the step-by-step guide to teaching instruments, counting a tray and the voice commands is
+> [`docs/clinical-guide.md`](docs/clinical-guide.md). Sankalpa is an investigational prototype, not a medical device: it
+> never replaces the standard surgical count.
 
 ## Directory Layout
 
@@ -19,6 +23,10 @@ All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and 
 | `desktop/freefall.svg` | `~/.local/share/icons/hicolor/scalable/apps/freefall.svg` | App icon |
 | `systemd/freefall-listener.service` | `~/.config/systemd/user/freefall-listener.service` | User systemd service (enabled on `graphical-session.target`) |
 | `src/tracker.py` | — | The tracker daemon, the one Python part of Sankalpa: a local open-vocabulary detector (ultralytics) and a visual tracker (OpenCV); see Live tracking |
+| `src/instruments.py` | — | Instruments taught by showing: the registry, the look-alike verifier (DINOv2), tip crops, ArUco scale; used by the daemon |
+| `state/instruments/` | — | The instrument library: `index.json` (names, spoken aliases, expected counts, kits) and a folder per instrument (reference crops, embeddings). Back it up; not in git |
+| `models/tray_profile.npz`, `.json` | — | The active kit's visual prompts for the detector, and which class is which instrument (rebuilt from `state/instruments/`) |
+| `docs/clinical-guide.md` | — | The guide for clinical teams: setup, enrollment, counting, corrections, voice commands, troubleshooting |
 | `freefall/` | — | Git submodule: the Sankalpa fork of Freefall (client and brain) |
 | `tests/` | — | `test_tracker.py` (the daemon's unit tests), `01-pointer-move.sh` (manual pointer test); the Rust tests are `cargo test` in `rs/` |
 | `state/` | `~/.local/state/freefall` | Rolling last-5 request logs (`recent-requests.log` and `recent-requests.json`) |
@@ -40,7 +48,8 @@ cargo build --release --manifest-path rs/Cargo.toml
 | `sankalpa listen` | The wake-word listener (the systemd service). `listen --file X.wav` prints what it would hear in a 16 kHz mono recording and where that would go |
 | `sankalpa run --mode dry-run\|guide\|drive --text "…"` | One request, start to end: brain, client, toast, and the entry in `state/recent-requests.log` |
 | `sankalpa session`, `task TEXT`, `ask` | A typed prompt in the terminal; one typed request; the Omarchy menu's input box |
-| `sankalpa track NAME… \| --stop \| --status \| --warm \| --quit` | The tracker (starts the daemon when needed) |
+| `sankalpa track [--source SRC] [--kit KIT] NAME… \| --stop \| --clear-focus \| --snapshot \| --correct N NAME \| --reload \| --status \| --warm \| --quit` | The tracker (starts the daemon when needed). NAME is anything to look for, or an enrolled instrument by name or alias; `instruments` is the whole active kit. SRC: a camera, stream or video file |
+| `sankalpa enroll --name NAME [--alias A,B] [--expected N] [--kit KIT] [--length-mm MM] [--shots 3-5] [--source SRC]` | Teach an instrument from the camera (follows the steps until it is saved and under test). `--list`, `--use-kit KIT`, `--reload`, `--status`, `--cancel` |
 | `sankalpa route "…"` | Where a spoken request would go (tracker, `drive`, `guide`, …) |
 | `sankalpa history [--json]` | The last five requests |
 | `sankalpa toast "…"`, `confirm QUESTION SECONDS`, `overlay [--demo]` | The answer toast, the Allow / Deny dialog, the drawing overlay (JSON drawings on standard input) |
@@ -125,12 +134,56 @@ leaves the computer. The camera is released when tracking stops.
 **Hands-free.** "Sankalpa, clear focus" (or "remove focus", "show all", "reset view") ends tracking, starts the count
 over and clears every drawing on the screen; nothing needs a click. By hand: `sankalpa track --clear-focus`.
 
+**Instruments, taught by showing.** No dataset and no training: an instrument is enrolled from 3–5 camera views in
+under half a minute, and kept in `state/instruments/` (an editable `index.json`: name, spoken aliases, how many the tray
+holds, expected length, kits; a folder per instrument with its reference crops and embeddings).
+
+```bash
+sankalpa enroll --name "Metzenbaum scissors" --alias "metz,metzenbaum,fine scissors" --expected 2 \
+    --kit general_laparotomy --source /dev/video0
+```
+
+or "Sankalpa, enroll new instrument called Metzenbaum scissors". Lay it alone on the mat and take your hands away: when
+it holds still a view is taken (a toast says so). Turn or flip it, hands away again, until the views are done. Its
+views' YOLOE visual-prompt embeddings (at the live detector size) are averaged and saved with the kit in
+`models/tray_profile.npz` (and `tray_profile.json`, which object is which instrument), and the running tracker picks
+it up at once. Then test it: put it among other tools and say "Sankalpa, track the Metzenbaum".
+
+Look-alikes (brushed-steel forceps that differ in the tips) are checked by a second stage: frozen DINOv2 features of the
+whole masked instrument and of its tip (cut along the mask's long axis, so turning it does not matter), plus its length
+when an ArUco marker (`tracker_aruco_marker_mm`) lies on the mat. It runs only on instruments that have settled, and on
+"Sankalpa, count the tray" (`sankalpa track --snapshot`: the tally against the kit's expected counts). Below
+`tracker_verify_floor`, or too close to the runner-up (`tracker_verify_margin`), a box is marked UNVERIFIED in amber,
+never named wrong. Each instrument box carries a number: "Sankalpa, correct number 3 to Metzenbaum" (or `sankalpa track
+--correct 3 metz`) names it, and adds that view to the instrument so the check learns the room's light and glare.
+
+Spoken names are matched to instruments by sound and spelling, so Whisper's "Metsenbaum", "the backy" (DeBakey) or
+"kosher" (Kocher) still find the instrument. Kits: `sankalpa enroll --list`, `--use-kit general_laparotomy`;
+`sankalpa track instruments` tracks the whole active kit.
+
+Spoken (after the wake word) | Goes to
+:--- | :---
+"track the pen", "track the metz and the Kocher", "track the instruments" | `track` (instrument names resolved to ids)
+"stop tracking"; "clear focus", "remove focus", "show all", "reset view" | `stop`; `clear_focus`
+"enroll new instrument (called X)", "register the X" | `enroll` (with `tracker_source` as the camera)
+"count the tray", "tray count", "take a snapshot" | `snapshot`
+"correct number 3 to X", "relabel 3 as X", "number three is a X" | `correct`
+
+`sankalpa route "…"` shows where a sentence would go, and which instrument a name resolves to.
+
+The tracker daemon's socket protocol (one JSON object per line, `$XDG_RUNTIME_DIR/sankalpa-tracker.sock`): `track`
+(`names`, `instruments`, `source`, `kit`), `stop`, `clear_focus`, `enroll` (`name`, `aliases`, `expected`, `kit`,
+`length_mm`, `shots`, `source`), `correct` (`track_id`, `instrument`), `snapshot`, `reload`, `kit` (`use`), `status`,
+`warm`, `quit`. `status` gives `count`, `fresh_count`, `stable_objects` (with `instrument_id` and `verification`),
+`tray_clear`, `kit` and `enroll` (the enrollment's phase, views and next step).
+
 ```bash
 uv venv --python 3.12 .venv-track
 uv pip install --python .venv-track/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cpu
 uv pip install --python .venv-track/bin/python ultralytics
 bin/sankalpa track --warm    # the first run downloads the models (about 600 MB) into models/
-python3 tests/test_tracker.py
+                             # the verifier's DINOv2 (85 MB) goes to ~/.cache/torch/hub at its first use
+.venv-track/bin/python tests/test_tracker.py   # all of them (plain python3 skips the 20 that need numpy / OpenCV)
 (cd rs && cargo test)
 ```
 
@@ -146,6 +199,9 @@ cat ~/Projects/sankalpa/state/recent-requests.json
 
 # What the tracker is doing, and what it found
 sankalpa track --status; tail -f state/tracker.log
+
+# The instrument library, a count now, and which instrument a spoken name means
+sankalpa enroll --list; sankalpa track --snapshot; sankalpa route "track the metsenbaum"
 
 # Type or click without a model (drive-mode input test; goes to the focused window)
 freefall/clients/target/release/freefall-linux input-test type "hello"
