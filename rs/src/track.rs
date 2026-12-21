@@ -10,6 +10,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::instruments::Registry;
 use crate::paths;
 
 /// The daemon's loopback port on Windows (a Unix socket elsewhere).
@@ -23,26 +24,65 @@ pub enum Request {
     /// "Clear focus", "remove focus", "show all", "reset view": nothing is
     /// singled out any more, said instead of clicking anything (sterile hands).
     ClearFocus,
+    /// "Enroll new instrument (called X)": teach one from the camera.
+    Enroll(Option<String>),
+    /// "Correct number 3 to Metzenbaum": box 3 is that instrument; it learns from it.
+    Correct(u32, String),
+    /// "Count the tray": a verified count now.
+    Snapshot,
 }
 
 impl Request {
-    /// The message for the tracker daemon.
+    /// The message for the tracker daemon, with no instruments known.
+    #[cfg(test)]
     pub fn message(&self) -> Value {
+        self.message_with(&Registry::default())
+    }
+
+    /// The message for the tracker daemon: spoken names that are enrolled
+    /// instruments (by name or alias, fuzzily) go as their ids.
+    pub fn message_with(&self, registry: &Registry) -> Value {
         match self {
             Request::Stop => json!({"cmd": "stop"}),
             Request::ClearFocus => json!({"cmd": "clear_focus"}),
-            Request::Track(names) => json!({"cmd": "track", "names": names}),
+            Request::Snapshot => json!({"cmd": "snapshot"}),
+            Request::Enroll(name) => json!({"cmd": "enroll", "name": name}),
+            Request::Correct(track, name) => {
+                let id = registry.resolve(name).map_or_else(|| name.clone(), |m| m.id);
+                json!({"cmd": "correct", "track_id": track, "instrument": id})
+            }
+            Request::Track(names) => {
+                let (words, ids) = registry.split(names);
+                let mut message = json!({"cmd": "track", "names": words});
+                if !ids.is_empty() {
+                    message["instruments"] = json!(ids);
+                }
+                message
+            }
         }
     }
 
-    /// Whether the daemon is worth starting for it: stopping or clearing
-    /// what is not running needs nothing.
+    /// Whether the daemon is worth starting for it: stopping, clearing,
+    /// counting or correcting what is not running needs nothing.
     pub fn starts_daemon(&self) -> bool {
-        matches!(self, Request::Track(_))
+        matches!(self, Request::Track(_) | Request::Enroll(_))
     }
 }
 
+/// "three" -> 3 (Whisper writes small numbers either way).
+fn number(word: &str) -> Option<u32> {
+    const WORDS: [&str; 21] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+    ];
+    let w = word.trim_start_matches('#').to_lowercase();
+    w.parse().ok().or_else(|| WORDS.iter().position(|n| *n == w).map(|n| n as u32))
+}
+
 struct Rules {
+    enroll: Regex,
+    correct: Regex,
+    snapshot: Regex,
     clear_focus: Regex,
     stop: Regex,
     at_start: Regex,
@@ -66,7 +106,21 @@ fn rules() -> &'static Rules {
     static RULES: OnceLock<Rules> = OnceLock::new();
     RULES.get_or_init(|| {
         let re = |p: &str| Regex::new(&format!("(?i){p}")).expect("a tracking pattern");
+        const POLITE: &str = r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|ok(?:ay)?\s+|now\s+|just\s+|let's\s+)*";
         Rules {
+            // "enroll new instrument", "enroll a new tool called Metzenbaum scissors",
+            // "register the DeBakey forceps" (Whisper: "enrol", "in roll").
+            enroll: re(&format!(
+                r"{POLITE}(?:enroll?|in\s*roll|register|teach\s+(?:you\s+)?)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:(?:surgical\s+)?(?:instrument|tool)(?:\s+(?:called|named)\s+(?P<called>.+?))?|(?P<name>.+?))[\s.!]*$"
+            )),
+            // "correct number 3 to Metzenbaum", "relabel 3 as metz", "number three is a Kocher"
+            // (without the verb an article is needed: "number one is fine" is not one).
+            correct: re(&format!(
+                r"{POLITE}(?:(?:correct|relabel|label|mark|call)\s+(?:box\s+|number\s+|#\s*)?(?P<n1>#?\w+)\s+(?:as|to|is)\s+(?:a\s+|an\s+|the\s+|actually\s+(?:a\s+|an\s+|the\s+)?)?|(?:(?:box|number)\s+#?\s*|#\s*)(?P<n2>\w+)\s+is\s+(?:actually\s+)?(?:a|an|the)\s+)(?P<what>.+?)[\s.!]*$"
+            )),
+            snapshot: re(&format!(
+                r"{POLITE}(?:count\s+(?:the\s+)?(?:tray|instruments|kit)|(?:tray|instrument)\s+count|take\s+(?:a\s+)?(?:count|snapshot)|count\s+snapshot)(?:\s+please|\s+now)?[\s.!]*$"
+            )),
             // The whole request, so "show all my windows" still goes to Freefall.
             clear_focus: re(concat!(
                 r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|ok(?:ay)?\s+|now\s+|just\s+)*",
@@ -183,6 +237,20 @@ pub fn parse(text: &str) -> Option<Request> {
     if r.clear_focus.is_match(&s) {
         return Some(Request::ClearFocus);
     }
+    if r.snapshot.is_match(&s) {
+        return Some(Request::Snapshot);
+    }
+    if let Some(m) = r.correct.captures(&s) {
+        let n = m.name("n1").or(m.name("n2")).and_then(|n| number(n.as_str()));
+        let what = m.name("what").map(|w| w.as_str().trim().to_string()).unwrap_or_default();
+        if let (Some(n), false) = (n, what.is_empty()) {
+            return Some(Request::Correct(n, what));
+        }
+    }
+    if let Some(m) = r.enroll.captures(&s) {
+        let name = m.name("called").or(m.name("name")).map(|n| n.as_str().trim().trim_matches(MARKS).to_string());
+        return Some(Request::Enroll(name.filter(|n| !n.is_empty())));
+    }
     if r.stop.is_match(&s) {
         return Some(Request::Stop);
     }
@@ -265,28 +333,36 @@ pub fn send(message: &Value, start: bool) -> Value {
 
 /// The track message for `sankalpa track [--source SRC] NAME...`: SRC is a
 /// camera (/dev/video0), a stream URL or a video file, or "screen".
-pub fn track_message(args: &[String]) -> Value {
+pub fn track_message(args: &[String], registry: &Registry) -> Value {
     let mut names = Vec::new();
-    let mut source = None;
+    let (mut source, mut kit) = (None, None);
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--source" && i + 1 < args.len() {
-            source = Some(args[i + 1].clone());
-            i += 2;
-            continue;
+        match (args[i].as_str(), args.get(i + 1)) {
+            ("--source", Some(v)) => source = Some(v.clone()),
+            ("--kit", Some(v)) => kit = Some(v.clone()),
+            _ => {
+                names.push(args[i].clone());
+                i += 1;
+                continue;
+            }
         }
-        names.push(args[i].clone());
-        i += 1;
+        i += 2;
     }
-    let mut message = json!({"cmd": "track", "names": names});
+    let mut message = Request::Track(names).message_with(registry);
     if let Some(source) = source {
         message["source"] = json!(source);
+    }
+    if let Some(kit) = kit {
+        message["kit"] = json!(kit);
     }
     message
 }
 
-const USAGE: &str = "usage: sankalpa track [--source SRC] NAME... | --stop | --clear-focus | --status | --warm | --quit | --parse TEXT
-  SRC: /dev/video0, a camera number, an rtsp:// URL or a video file (camera mode: nothing leaves the computer), or screen";
+const USAGE: &str = "usage: sankalpa track [--source SRC] [--kit KIT] NAME... | --stop | --clear-focus | --snapshot
+                      | --correct N INSTRUMENT | --reload | --status | --warm | --quit | --parse TEXT
+  SRC: /dev/video0, a camera number, an rtsp:// URL or a video file (camera mode: nothing leaves the computer), or screen
+  NAME: anything to look for, or an enrolled instrument by its name or a spoken alias; \"instruments\": the whole kit";
 
 /// `sankalpa track [--source SRC] NAME... | --stop | --clear-focus | --status | --warm | --quit | --parse TEXT`.
 pub fn main(args: &[String]) -> i32 {
@@ -299,14 +375,26 @@ pub fn main(args: &[String]) -> i32 {
             println!("{:?}", parse(&args[1..].join(" ")));
             return 0;
         }
-        Some("--stop") => send(&Request::Stop.message(), false),
-        Some("--clear-focus") => send(&Request::ClearFocus.message(), false),
+        Some("--stop") => send(&json!({"cmd": "stop"}), false),
+        Some("--clear-focus") => send(&json!({"cmd": "clear_focus"}), false),
+        Some("--snapshot") => send(&json!({"cmd": "snapshot"}), false),
+        Some("--reload") => send(&json!({"cmd": "reload"}), false),
+        Some("--correct") => {
+            let n = args.get(1).and_then(|n| number(n));
+            let what = args.get(2..).map(|w| w.join(" ")).unwrap_or_default();
+            let (Some(n), false) = (n, what.trim().is_empty()) else {
+                eprintln!("{USAGE}");
+                return 2;
+            };
+            send(&Request::Correct(n, what).message_with(&Registry::load()), false)
+        }
         Some("--status") => send(&json!({"cmd": "status"}), false),
         Some("--quit") => send(&json!({"cmd": "quit"}), false),
         Some("--warm") => send(&json!({"cmd": "warm"}), true),
         Some(_) => {
-            let message = track_message(args);
-            if message["names"].as_array().is_none_or(Vec::is_empty) {
+            let message = track_message(args, &Registry::load());
+            let none = |key: &str| message[key].as_array().is_none_or(Vec::is_empty);
+            if none("names") && none("instruments") && message.get("kit").is_none() {
                 eprintln!("{USAGE}");
                 return 2;
             }
@@ -404,14 +492,72 @@ mod tests {
         assert!(Request::Track(vec![]).starts_daemon());
     }
 
+    fn surgical() -> Registry {
+        Registry::parse(
+            r#"{"active_kit": "general_laparotomy", "instruments": {
+                "metzenbaum_scissors": {"canonical_name": "Metzenbaum scissors", "spoken_aliases": ["metz"]},
+                "kocher_clamp": {"canonical_name": "Kocher clamp", "spoken_aliases": ["kocher"]}}}"#,
+        )
+    }
+
+    #[test]
+    fn spoken_instruments_go_as_their_ids() {
+        let r = surgical();
+        assert_eq!(
+            parse("track the metsenbaum and the pen").unwrap().message_with(&r),
+            json!({"cmd": "track", "names": ["pen"], "instruments": ["metzenbaum_scissors"]})
+        );
+        assert_eq!(
+            parse("track the kosher").unwrap().message_with(&r),
+            json!({"cmd": "track", "names": [], "instruments": ["kocher_clamp"]})
+        );
+        assert_eq!(parse("track the instruments").unwrap().message_with(&r)["instruments"], json!(["*"]));
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            track_message(&s(&["--kit", "general_laparotomy", "metz"]), &r),
+            json!({"cmd": "track", "names": [], "instruments": ["metzenbaum_scissors"], "kit": "general_laparotomy"})
+        );
+    }
+
+    #[test]
+    fn enrolment_corrections_and_counts_by_voice() {
+        for (said, want) in [
+            ("enroll new instrument", Request::Enroll(None)),
+            ("Enrol a new instrument.", Request::Enroll(None)),
+            ("in roll new instrument", Request::Enroll(None)),
+            ("please enroll a new tool called Metzenbaum scissors", Request::Enroll(Some("Metzenbaum scissors".into()))),
+            ("enroll new surgical instrument named DeBakey forceps", Request::Enroll(Some("DeBakey forceps".into()))),
+            ("register the Kocher clamp", Request::Enroll(Some("Kocher clamp".into()))),
+            ("correct number 3 to Metzenbaum", Request::Correct(3, "Metzenbaum".into())),
+            ("relabel three as the metz", Request::Correct(3, "metz".into())),
+            ("number 12 is actually a Kocher", Request::Correct(12, "Kocher".into())),
+            ("box #4 is the DeBakey", Request::Correct(4, "DeBakey".into())),
+            ("count the tray", Request::Snapshot),
+            ("tray count please", Request::Snapshot),
+            ("take a snapshot", Request::Snapshot),
+        ] {
+            assert_eq!(parse(said), Some(want), "{said}");
+        }
+        for said in ["correct the spelling in this email", "number one is fine", "count to ten", "registered mail"] {
+            assert!(!matches!(parse(said), Some(Request::Correct(..) | Request::Snapshot | Request::Enroll(_))), "{said}");
+        }
+        let r = surgical();
+        assert_eq!(
+            Request::Correct(3, "metsenbaum".into()).message_with(&r),
+            json!({"cmd": "correct", "track_id": 3, "instrument": "metzenbaum_scissors"})
+        );
+        assert_eq!(Request::Enroll(None).message(), json!({"cmd": "enroll", "name": null}));
+        assert!(Request::Enroll(None).starts_daemon() && !Request::Snapshot.starts_daemon());
+    }
+
     #[test]
     fn a_camera_source_goes_with_the_request() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            track_message(&s(&["--source", "/dev/video0", "scalpel", "forceps"])),
+            track_message(&s(&["--source", "/dev/video0", "scalpel", "forceps"]), &Registry::default()),
             json!({"cmd": "track", "names": ["scalpel", "forceps"], "source": "/dev/video0"})
         );
-        assert_eq!(track_message(&s(&["pen"])), json!({"cmd": "track", "names": ["pen"]}));
-        assert_eq!(track_message(&s(&["--source", "rtsp://cam/1"])), json!({"cmd": "track", "names": [], "source": "rtsp://cam/1"}));
+        assert_eq!(track_message(&s(&["pen"]), &Registry::default()), json!({"cmd": "track", "names": ["pen"]}));
+        assert_eq!(track_message(&s(&["--source", "rtsp://cam/1"]), &Registry::default()), json!({"cmd": "track", "names": [], "source": "rtsp://cam/1"}));
     }
 }

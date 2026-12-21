@@ -40,6 +40,12 @@ Camera mode (`--source /dev/video0`, a URL or a video file; `tracker_source`)
 reads frames from a camera instead of the screen and shows them in a local
 viewer with the same `tracks` message; the model is never asked there.
 
+Instruments are taught by showing (src/instruments.py, `sankalpa enroll`):
+3-5 views' visual-prompt embeddings are averaged and bound next to the text
+prompts (models/tray_profile.npz); a frozen DINOv2 verifier checks settled
+look-alikes by their whole shape, their tip and their length, and says
+UNVERIFIED rather than guess.
+
 The parts that need no model (the search window, box smoothing, the ask
 back-off, the PPM reader, dedup, consensus, debouncing, the tray state)
 are pure functions, tested in tests/test_tracker.py.
@@ -96,6 +102,18 @@ def overlay_command() -> list[str]:
         name = "sankalpa.exe" if IS_WINDOWS else "sankalpa"
         program = str(PROJECT_DIR / "rs" / "target" / "release" / name)
     return [program, "overlay"]
+
+
+def toast(title: str, text: str, seconds: float = 3.0) -> None:
+    """`sankalpa toast`: the enrolment's confirmations, seen without looking at a terminal."""
+    program = overlay_command()[0]
+    if not Path(program).is_file():
+        return
+    try:
+        subprocess.Popen([program, "toast", "--title", title, "--duration", str(seconds), text],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hidden())
+    except OSError:
+        pass
 
 
 def grab_screen(region: Box):
@@ -158,6 +176,24 @@ class Settings:
     hand_debounce_frames: int = 5
     hand_debounce_s: float = 0.3
     tray_clear_s: float = 1.0
+    # Instruments taught by showing (src/instruments.py, `sankalpa enroll`).
+    # Views taken per instrument (3-5), and what the detector is asked for
+    # while one is being enrolled (any of these finds the instrument's mask).
+    enroll_shots: int = 4
+    enroll_prompts: str = "surgical instrument, scissors, forceps, clamp, tool, utensil"
+    # Tier B: the look-alike verifier, on settled instruments only. A name
+    # is VERIFIED when its score is at least `verify_floor` and beats the
+    # runner-up by `verify_margin`; otherwise the box says UNVERIFIED.
+    verifier: bool = True
+    verify_floor: float = 0.6
+    verify_margin: float = 0.04
+    verify_w_full: float = 0.4
+    verify_w_tip: float = 0.6
+    verify_w_length: float = 0.15
+    length_tolerance_mm: float = 20.0
+    verify_every_s: float = 8.0
+    # Side of an ArUco marker (DICT_4X4_50) on the mat, in mm, for lengths; 0: none.
+    aruco_marker_mm: float = 0.0
 
 
 def load_settings(path: Path = CONFIG_PATH) -> Settings:
@@ -289,6 +325,10 @@ class Detection:
     score: float
     # Other names suppressed onto this box whose score was close to its own.
     candidates: list[str] | None = None
+    # An enrolled instrument's id when the box came from its visual prompt.
+    instrument_id: str | None = None
+    # The segmentation outline, in the same points as `box` (None: no mask).
+    polygon: object = None
 
 
 def _nested(a: Box, b: Box, least: float = 0.9) -> bool:
@@ -313,7 +353,7 @@ def dedup(found: list[Detection], iou_threshold: float = 0.5, margin: float = 0.
             None,
         )
         if winner is None:
-            kept.append(Detection(d.label, d.box, d.score, None))
+            kept.append(Detection(d.label, d.box, d.score, None, d.instrument_id, d.polygon))
         elif d.label != winner.label and winner.score - d.score <= margin + 1e-9:
             winner.candidates = winner.candidates or []
             if d.label not in winner.candidates:
@@ -420,7 +460,8 @@ class Consensus:
             used_t.add(ti)
             used_d.add(di)
             t, d = self.tracks[ti], found[di]
-            t.update(box=d.box, score=d.score, candidates=list(d.candidates or []), frames_since_seen=0, last_seen=now)
+            t.update(box=d.box, score=d.score, candidates=list(d.candidates or []), frames_since_seen=0, last_seen=now,
+                     instrument=d.instrument_id)
             t["frames"].append((now, d.label))
             ids[di] = t["id"]
         for ti, t in enumerate(self.tracks):
@@ -432,6 +473,7 @@ class Consensus:
                 self.tracks.append({
                     "id": self._next_id, "box": d.box, "score": d.score, "candidates": list(d.candidates or []),
                     "first_seen": now, "last_seen": now, "frames_since_seen": 0, "frames": [(now, d.label)],
+                    "instrument": d.instrument_id,
                     "held": Debounce("UNKNOWN", self.held_frames, self.held_s),
                 })
                 ids[di] = self._next_id
@@ -463,6 +505,7 @@ class Consensus:
             "frames_since_seen": t["frames_since_seen"],
             "ratio": round(hits / looked, 3) if looked else 0.0,
             "held": t["held"].value,
+            "instrument_id": t.get("instrument"),
         }
 
     def objects(self) -> list[dict]:
@@ -606,7 +649,11 @@ def draw_viewer(frame, message: dict):
         cv2.rectangle(image, (x, y), (x + w, y + h), (0, 0, 0), 5)
         cv2.rectangle(image, (x, y), (x + w, y + h), color, 3)
         tag = b.get("label", "")
-        if b.get("verify"):
+        if "id" in b:
+            tag = f"#{b['id']} {tag}"
+        if b.get("status") == "UNVERIFIED":
+            tag += "  UNVERIFIED" + (f": {' / '.join(b['candidates'])}" if b.get("candidates") else "")
+        elif b.get("verify"):
             tag += "  VERIFY: " + " / ".join(b.get("candidates", []))
         if b.get("held") == "HELD":
             tag += "  HELD"
@@ -633,10 +680,283 @@ def hud_text(hud: dict) -> str:
     parts = [f"{n} OBJECT{'S' if n != 1 else ''}"]
     if hud.get("verify"):
         parts.append(f"{hud['verify']} TO VERIFY")
+    if hud.get("unverified"):
+        parts.append(f"{hud['unverified']} UNVERIFIED")
     clear = hud.get("tray_clear")
     if clear is not None:
         parts.append("TRAY CLEAR" if clear else "HANDS IN FRAME")
+    if hud.get("enroll"):
+        parts.append(str(hud["enroll"]))
     return "  |  ".join(parts)
+
+
+# ------------------------------------------------------------------ instruments: enrolment (Tier A)
+
+PROFILE_NPZ = MODELS_DIR / "tray_profile.npz"
+PROFILE_MAP = MODELS_DIR / "tray_profile.json"  # class index -> instrument_id (YOLOE names them object0, ...)
+FALLBACK_MODEL = "yoloe-11s-seg.pt"
+
+
+def promptable_checkpoint(name: str) -> str:
+    """A YOLOE checkpoint that takes text and visual prompts and gives masks:
+    `*-seg.pt`. The prompt-free `*-seg-pf.pt` has a fixed vocabulary and
+    cannot be taught, and a detect-only one has no masks for the verifier."""
+    base = Path(name).name
+    if base.endswith("-pf.pt") or not base.startswith("yoloe") or not base.endswith("-seg.pt"):
+        return FALLBACK_MODEL
+    return name
+
+
+def instrument_label(instrument_id: str) -> str:
+    """The detector's class name for an enrolled instrument."""
+    return f"inst:{instrument_id}"
+
+
+def shot_vpe(model, image, box_xyxy, imgsz: int):
+    """One view's visual-prompt embedding (1, 1, D): the box drawn on the
+    picture, through the same letterbox and `imgsz` as live detection, so
+    the embedding matches what the detector will see."""
+    import numpy as np
+    import torch
+    from ultralytics.models.yolo.yoloe import YOLOEVPSegPredictor
+
+    overrides = {"task": "segment", "mode": "predict", "imgsz": imgsz, "verbose": False, "save": False, "batch": 1}
+    vp = YOLOEVPSegPredictor(overrides=overrides)
+    vp.setup_model(model=model.model, verbose=False)
+    vp.set_prompts({"bboxes": np.asarray([box_xyxy], np.float32), "cls": np.array([0])})
+    with torch.inference_mode():
+        return vp.get_vpe(image)
+
+
+def enroll_instrument(model, shots: list, imgsz: int, embed=shot_vpe):
+    """3-5 operator views of one instrument -> its embedding (D,): each
+    view's visual prompt embedding at the live `imgsz`, L2-normalised and
+    averaged (instruments.average_embeddings). `shots` are (image, box_xyxy)."""
+    import instruments as ins
+    import numpy as np
+
+    if not 3 <= len(shots) <= 5:
+        raise ValueError(f"enrolment takes 3-5 views, not {len(shots)}")
+    vpes = []
+    for image, box in shots:
+        v = embed(model, image, box, imgsz)
+        vpes.append(v.detach().cpu().float().numpy() if hasattr(v, "detach") else np.asarray(v, np.float32))
+    return ins.average_embeddings(vpes)
+
+
+def save_tray_profile(model, vpes: dict, order: list[str], kit: str, imgsz: int,
+                      npz: Path | None = None, sidecar: Path | None = None) -> dict[str, str]:
+    """Bind the kit's instruments to the detector and keep them: YOLOE's own
+    save_prompt_embeddings (models/tray_profile.npz, tied to the checkpoint)
+    and the class index -> instrument_id sidecar. The caller binds the live
+    classes again afterwards."""
+    import instruments as ins
+    import torch
+
+    npz, sidecar = npz or PROFILE_NPZ, sidecar or PROFILE_MAP
+    emb, names, classes = ins.build_profile(vpes, order)
+    device = next(model.model.parameters()).device
+    model.set_classes(names, torch.from_numpy(emb).to(device))
+    npz.parent.mkdir(parents=True, exist_ok=True)
+    model.save_prompt_embeddings(npz)
+    ins.write_sidecar(sidecar, classes, kit, imgsz, model._prompt_embedding_model())
+    return classes
+
+
+def load_tray_profile(model, npz: Path | None = None, sidecar: Path | None = None) -> tuple[dict, dict]:
+    """The saved profile back: {instrument_id: embedding (D,) tensor} via
+    YOLOE's load_prompt_embeddings (which checks it was made for this
+    checkpoint), and the sidecar."""
+    import instruments as ins
+
+    npz, sidecar = npz or PROFILE_NPZ, sidecar or PROFILE_MAP
+    side = ins.read_sidecar(sidecar)
+    model.load_prompt_embeddings(npz)
+    pe = model.model.pe.detach().float().cpu()
+    return {side["classes"][str(k)]: pe[0, k] for k in range(pe.shape[1]) if str(k) in side["classes"]}, side
+
+
+class EnrollFlow:
+    """The steps of enrolling one instrument from the camera:
+
+      1. one instrument alone on the mat, hands out (tray_clear), one clean
+         mask, holding still for `settle_s`: a view is taken;
+      2. the operator turns or flips it (a hand must come and go), and the
+         next view is taken the same way, until `shots` views;
+      3. saving (the tracker averages, saves and hot-reloads), then
+      4. a live test: say its name among other tools and see the box lock on.
+
+    `step` reads one frame and says "capture" when a view should be taken;
+    the tracker calls `captured` with it. No model in here: it is tested."""
+
+    def __init__(self, name: str, shots: int = 4, settle_s: float = 0.6):
+        self.name = name
+        self.shots = max(3, min(5, shots))
+        self.settle_s = settle_s
+        self.views: list = []
+        self.phase = "waiting"
+        self.need_touch = False
+        self.message = f"Place the {name} alone on the mat and take your hands away"
+        self._box = None
+        self._since = 0.0
+        self.started = time.monotonic()
+
+    def step(self, now: float, objects: list[Detection], tray_clear: bool, hands: int) -> str | None:
+        if self.phase != "waiting":
+            return None
+        n = len(self.views)
+        if self.need_touch:
+            if hands:
+                self.need_touch = False
+            self.message = f"View {n}/{self.shots} taken: turn or flip the {self.name}, then hands away"
+            self._box = None
+            return None
+        if not tray_clear:
+            self.message = f"Hands out of view for view {n + 1}/{self.shots}"
+            self._box = None
+            return None
+        if len(objects) != 1:
+            self.message = (f"No instrument seen: place the {self.name} on the mat" if not objects
+                            else f"{len(objects)} things seen: leave only the {self.name} on the mat")
+            self._box = None
+            return None
+        d = objects[0]
+        if d.polygon is None or len(d.polygon) < 3:
+            self.message = f"No clean outline of the {self.name} yet"
+            return None
+        if self._box is None or iou(self._box, d.box) < 0.9:
+            self._box, self._since = d.box, now
+            self.message = f"Hold still: view {n + 1}/{self.shots}"
+            return None
+        if now - self._since < self.settle_s:
+            return None
+        return "capture"
+
+    def captured(self, view) -> None:
+        self.views.append(view)
+        self._box = None
+        if len(self.views) >= self.shots:
+            self.phase = "saving"
+            self.message = f"Saving the {self.name}"
+        else:
+            self.need_touch = True
+            self.message = f"View {len(self.views)}/{self.shots} taken: turn or flip the {self.name}, then hands away"
+
+    def status(self) -> dict:
+        return {"name": self.name, "phase": self.phase, "views": len(self.views), "of": self.shots, "message": self.message}
+
+
+# ------------------------------------------------------------------ instruments: the look-alike verifier (Tier B)
+
+def crop_for(image, region: Box, box: Box, polygon, margin: float = 0.15):
+    """The picture around one detection and its mask, in the picture's
+    pixels: (crop, mask, (x0, y0)). `box` and `polygon` are in points of
+    `region`, which `image` shows."""
+    import instruments as ins
+    import numpy as np
+
+    kx, ky = image.shape[1] / region[2], image.shape[0] / region[3]
+    x, y, w, h = (box[0] - region[0]) * kx, (box[1] - region[1]) * ky, box[2] * kx, box[3] * ky
+    x0, y0 = int(max(0, x - margin * w)), int(max(0, y - margin * h))
+    x1, y1 = int(min(image.shape[1], x + w * (1 + margin))), int(min(image.shape[0], y + h * (1 + margin)))
+    crop = np.ascontiguousarray(image[y0:y1, x0:x1])
+    pts = (np.asarray(polygon, np.float32) - np.array([region[0], region[1]], np.float32)) * np.array([kx, ky], np.float32)
+    return crop, ins.polygon_mask(pts, crop.shape[:2], (x0, y0)), (x0, y0)
+
+
+class Verifier:
+    """Tier B on its own thread: settled instruments and count snapshots
+    are sent here, never the live loop's every frame. Each job's crop is
+    cut along its principal axis (whole tool and tip), embedded with frozen
+    DINOv2 and scored against the enrolled prototypes."""
+
+    def __init__(self, registry, settings: Settings, embedder=None):
+        import queue
+
+        import instruments as ins
+
+        self.registry = registry
+        self.settings = settings
+        self.embedder = embedder or ins.Dinov2Embedder()
+        self.jobs: queue.Queue = queue.Queue(maxsize=4)
+        self.results: dict[int, dict] = {}
+        self.pending: set[int] = set()
+        self.banks: dict = {}
+        self.expected: dict = {}
+        self.lock = threading.Lock()
+        self.reload()
+        threading.Thread(target=self._work, name="verifier", daemon=True).start()
+
+    def reload(self) -> None:
+        with self.lock:
+            self.banks, self.expected = {}, {}
+            for instrument_id, record in self.registry.data["instruments"].items():
+                bank = self.registry.bank(instrument_id)
+                if bank is not None and len(bank["full"]):
+                    self.banks[instrument_id] = bank
+                    self.expected[instrument_id] = record.get("expected_length_mm")
+
+    def submit(self, job: dict) -> bool:
+        """Queue a job; False when one for that track is waiting or the queue is full."""
+        tid = job["track_id"]
+        with self.lock:
+            if tid in self.pending and job["kind"] == "verify":
+                return False
+            self.pending.add(tid)
+        try:
+            self.jobs.put_nowait(job)
+            return True
+        except Exception:
+            with self.lock:
+                self.pending.discard(tid)
+            return False
+
+    def features(self, crop, mask, px_per_mm):
+        import instruments as ins
+
+        full = ins.full_crop(crop, mask)
+        tip = ins.tip_crop(crop, mask)
+        if full is None or tip is None:
+            raise ValueError("the mask is empty")
+        emb = self.embedder.embed([full, tip])
+        return emb[0], emb[1], ins.length_mm(mask, px_per_mm), (full, tip)
+
+    def run_job(self, job: dict) -> dict:
+        import instruments as ins
+
+        full, tip, length, crops = self.features(job["crop"], job["mask"], job.get("px_per_mm"))
+        if job["kind"] == "learn":
+            n = self.registry.append_prototype(job["instrument_id"], full, tip, source=job.get("source", "correction"), crops=crops)
+            self.reload()
+            return {"status": "VERIFIED", "instrument_id": job["instrument_id"], "best_guess": job["instrument_id"],
+                    "score": 1.0, "margin": 1.0, "reason": f"taught by staff ({n} prototypes)", "length_mm": length}
+        with self.lock:
+            allowed = set(job.get("candidates") or self.banks)
+            banks = {i: b for i, b in self.banks.items() if i in allowed}
+            expected = dict(self.expected)
+        s = self.settings
+        scores = ins.score_candidates(full, tip, banks, length, expected, s.verify_w_full, s.verify_w_tip,
+                                      s.verify_w_length, s.length_tolerance_mm)
+        return {**ins.verdict(scores, s.verify_floor, s.verify_margin), "length_mm": None if length is None else round(length, 1),
+                "scores": scores[:3]}
+
+    def _work(self) -> None:
+        while True:
+            job = self.jobs.get()
+            tid = job["track_id"]
+            try:
+                result = self.run_job(job)
+            except Exception as exc:
+                log(f"verifier: {type(exc).__name__}: {exc}")
+                result = {"status": "UNVERIFIED", "instrument_id": None, "best_guess": None, "score": 0.0, "margin": 0.0,
+                          "reason": f"{type(exc).__name__}: {exc}"}
+            result.update(at=time.monotonic(), box=job.get("box"))
+            with self.lock:
+                self.results[tid] = result
+                self.pending.discard(tid)
+            done = job.get("done")
+            if done is not None:
+                done.set()
 
 
 # ------------------------------------------------------------------ asking the model
@@ -785,7 +1105,7 @@ def focused_monitor() -> tuple[str, Box]:
 class Tracker:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.model = None
         self.names: list[str] = []
         self.generation = 0  # bumps on every track / stop
@@ -806,6 +1126,19 @@ class Tracker:
         self.tray = TrayClear(settings.tray_clear_s)
         self.snapshot: dict = {}  # the last frame's counts, for `status`
         self.viewer_message: dict = {}
+        # Enrolled instruments: the registry, their bound embeddings, the verifier.
+        self.registry = None
+        self.verifier: Verifier | None = None
+        self.profile: dict = {}  # instrument_id -> Tier A embedding (tensor)
+        self.instruments: list[str] = []  # the instruments being tracked
+        self.class_inst: list[str | None] = []  # per detector class: its instrument_id, if any
+        self.flow: EnrollFlow | None = None
+        self.enroll_request: dict = {}
+        self.test_message = ""
+        self.settle: dict[int, tuple[Box, float]] = {}  # track id -> (box, still since)
+        self.track_last: dict[int, tuple[Box, object, str | None]] = {}  # track id -> (box, polygon, instrument)
+        self.last_frame = None  # (image, region) of the newest frame
+        self.scale: tuple[float, float | None] = (0.0, None)  # (when, px per mm)
 
     def new_consensus(self) -> Consensus:
         s = self.settings
@@ -825,25 +1158,131 @@ class Tracker:
             MODELS_DIR.mkdir(parents=True, exist_ok=True)
             os.chdir(MODELS_DIR)  # the text encoder is downloaded next to the model
             torch.set_num_threads(max(1, min(4, (os.cpu_count() or 4) // 2)))
+            checkpoint = promptable_checkpoint(self.settings.model)
+            if checkpoint != self.settings.model:
+                log(f"{self.settings.model} cannot be taught instruments (it must be a promptable *-seg.pt): using {checkpoint}")
+                self.settings.model = checkpoint
             self.model = YOLOE(str(MODELS_DIR / self.settings.model))
             # Load the text encoder now, not at the first request.
             self.model.get_text_pe(["object"])
             log(f"models ready in {time.perf_counter() - t0:.1f}s ({self.settings.model})")
+            self.load_instruments()
         except Exception as exc:  # a missing package, no network for the first download
             self.error = f"{type(exc).__name__}: {exc}"
             log(f"model load failed: {self.error}")
         self.ready.set()
 
+    # -- instruments
+
+    def load_instruments(self) -> None:
+        """The registry, the saved tray profile and the verifier's banks:
+        at start and on `reload` (hot: no restart, the next frame uses them)."""
+        import instruments as ins
+
+        with self.lock:
+            if self.registry is None:
+                self.registry = ins.Registry()
+            else:
+                self.registry.reload()
+            self.profile = {}
+            if PROFILE_NPZ.is_file() and PROFILE_MAP.is_file():
+                try:
+                    self.profile, side = load_tray_profile(self.model)
+                    if side.get("imgsz") != self.settings.search_size:
+                        log(f"the tray profile was made at imgsz {side.get('imgsz')}, live detection uses "
+                            f"{self.settings.search_size}: enrol again or set tracker_search_size")
+                except Exception as exc:
+                    log(f"tray profile not loaded: {type(exc).__name__}: {exc}")
+            # An instrument enrolled since (or in another kit): its own embedding.
+            for instrument_id in self.registry.data["instruments"]:
+                if instrument_id not in self.profile and (v := self.registry.vpe(instrument_id)) is not None:
+                    import torch
+
+                    self.profile[instrument_id] = torch.from_numpy(v)
+            if self.settings.verifier and self.verifier is None:
+                self.verifier = Verifier(self.registry, self.settings)
+            elif self.verifier is not None:
+                self.verifier.reload()
+            self.model.predictor = None
+            if self.active:
+                self.bind(self.names, self.instruments)
+        log(f"instruments: {len(self.profile)} bound, kit {self.registry.active_kit!r} "
+            f"({len(self.registry.kit_instruments())} in it)")
+
+    def rebuild_profile(self) -> None:
+        """models/tray_profile.npz for the active kit, saved and read back."""
+        vpes = {i: self.registry.vpe(i) for i in self.registry.kit_instruments()}
+        vpes = {i: v for i, v in vpes.items() if v is not None}
+        with self.lock:
+            if vpes:
+                save_tray_profile(self.model, vpes, list(vpes), self.registry.active_kit, self.settings.search_size)
+            else:
+                PROFILE_NPZ.unlink(missing_ok=True)
+                PROFILE_MAP.unlink(missing_ok=True)
+        self.load_instruments()
+
+    def bind(self, names: list[str], instruments: list[str]) -> None:
+        """Give the detector its classes: the spoken names and hands as text
+        prompts, the instruments as their enrolled visual prompts."""
+        import torch
+
+        text = list(names)
+        if self.settings.watch_hands and HAND not in text:
+            text.append(HAND)
+        parts, labels, owners = [], [], []
+        if text:
+            parts.append(self.model.get_text_pe(text))
+            labels += text
+            owners += [None] * len(text)
+        for instrument_id in instruments:
+            emb = self.profile.get(instrument_id)
+            if emb is None:
+                continue
+            parts.append(emb.reshape(1, 1, -1).to(parts[0].dtype if parts else torch.float32))
+            labels.append(instrument_label(instrument_id))
+            owners.append(instrument_id)
+        device = next(self.model.model.parameters()).device
+        self.model.set_classes(labels, torch.cat([p.to(device) for p in parts], dim=1))
+        self.model.predictor = None  # built again for the new classes
+        self.classes, self.class_inst = labels, owners
+
+    def canonical(self, instrument_id: str | None) -> str:
+        record = self.registry.instrument(instrument_id) if (self.registry and instrument_id) else None
+        return record["canonical_name"] if record else (instrument_id or "")
+
+    def split_names(self, names: list[str], instruments: list[str]) -> tuple[list[str], list[str]]:
+        """Names that are enrolled instruments (by name or alias) become
+        instruments; "*" is the whole active kit."""
+        out_names, out_ids = [], []
+        for instrument_id in instruments:
+            ids = self.registry.kit_instruments() if instrument_id == "*" else [instrument_id]
+            out_ids += [i for i in ids if i not in out_ids]
+        for name in names:
+            found = self.registry.resolve(name) if self.registry else None
+            if found:
+                out_ids += [found] if found not in out_ids else []
+            else:
+                out_names.append(name)
+        return out_names, out_ids
+
     # -- commands
 
-    def track(self, names: list[str], source: str | None = None) -> dict:
+    def track(self, names: list[str], source: str | None = None, instruments: list[str] | None = None, resolve: bool = True) -> dict:
         self.ready.wait(180)
         if self.model is None:
             return {"ok": False, "error": self.error or "the models are still loading"}
         t0 = time.perf_counter()
-        classes = list(names)
-        if self.settings.watch_hands and HAND not in classes:
-            classes.append(HAND)
+        if resolve:
+            names, instruments = self.split_names(names, instruments or [])
+        else:
+            instruments = list(instruments or [])
+        unknown = [i for i in instruments if i not in self.profile]
+        if unknown:
+            return {"ok": False, "error": f"not enrolled: {', '.join(unknown)} (sankalpa enroll)"}
+        if not names and not instruments:
+            return {"ok": False, "error": "nothing to track"}
+        if self.flow is not None and self.flow.phase != "test":
+            self.flow = None  # a new request ends an enrolment
         with self.lock:
             if source is not None:
                 self.source = source
@@ -853,19 +1292,177 @@ class Tracker:
                     self.open_source()  # a camera that cannot be opened is said now
                 except Exception as exc:
                     return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            self.model.set_classes(classes, self.model.get_text_pe(classes))
-            self.model.predictor = None  # built again for the new classes
+            self.bind(names, instruments)
             self.names = list(names)
-            self.classes = classes
+            self.instruments = list(instruments)
             self.generation += 1
             self.active = True
             self.started = self.last_use = time.monotonic()
         where = f"camera {self.source!r}, local only" if self.camera else "the screen"
-        log(f"tracking {names} in {where} (words encoded in {(time.perf_counter() - t0) * 1000:.0f} ms)")
-        return {"ok": True, "tracking": names, "source": self.source or "screen", "local_only": self.camera or not self.settings.ask_model}
+        log(f"tracking {names + [instrument_label(i) for i in instruments]} in {where} (bound in {(time.perf_counter() - t0) * 1000:.0f} ms)")
+        if self.flow is not None and self.flow.phase == "test":
+            self.flow.message = f"TEST: is the box on the {self.flow.name}? Say \"clear focus\" when done"
+        return {"ok": True, "tracking": names + [self.canonical(i) for i in instruments], "instruments": instruments,
+                "source": self.source or "screen", "local_only": self.camera or not self.settings.ask_model}
+
+    def enroll(self, request: dict) -> dict:
+        """Start enrolling an instrument from the camera (`sankalpa enroll`)."""
+        self.ready.wait(180)
+        if self.model is None:
+            return {"ok": False, "error": self.error or "the models are still loading"}
+        source = request.get("source") or (self.source if self.camera else self.settings.source)
+        if not is_camera_source(source or ""):
+            return {"ok": False, "error": "enrolment needs a camera: --source /dev/video0 (or tracker_source)"}
+        name = str(request.get("name") or "").strip()[:60]
+        if not name:
+            n = len(self.registry.data["instruments"]) + 1
+            name = f"instrument {n}"
+        shots = int(request.get("shots") or self.settings.enroll_shots)
+        prompts = [p.strip() for p in self.settings.enroll_prompts.split(",") if p.strip()]
+        reply = self.track(prompts, source, resolve=False)
+        if not reply.get("ok"):
+            return reply
+        with self.lock:
+            self.enroll_request = {
+                "name": name,
+                "aliases": [str(a).strip()[:60] for a in request.get("aliases") or [] if str(a).strip()][:12],
+                "expected": max(0, int(request.get("expected") or 1)),
+                "kit": str(request.get("kit") or self.registry.active_kit),
+                "length_mm": request.get("length_mm"),
+            }
+            self.flow = EnrollFlow(name, shots)
+        log(f"enrolling {name!r} ({self.flow.shots} views) for kit {self.enroll_request['kit']!r}")
+        toast(f"Enrolling {name}", self.flow.message)
+        return {"ok": True, "enrolling": self.flow.status()}
+
+    def capture_view(self, d: Detection) -> None:
+        """Take one enrolment view from the newest frame."""
+        image, region = self.last_frame
+        box = d.box
+        kx, ky = image.shape[1] / region[2], image.shape[0] / region[3]
+        xyxy = [(box[0] - region[0]) * kx, (box[1] - region[1]) * ky, (box[0] + box[2] - region[0]) * kx, (box[1] + box[3] - region[1]) * ky]
+        crop, mask, _ = crop_for(image, region, box, d.polygon)
+        self.flow.captured({"image": image.copy(), "box": xyxy, "crop": crop, "mask": mask})
+        n = len(self.flow.views)
+        log(f"enrolment view {n}/{self.flow.shots} of {self.flow.name!r} at {[round(v) for v in box]}")
+        toast(f"View {n}/{self.flow.shots} taken", self.flow.message)
+
+    def finish_enrolment(self) -> None:
+        """Average the views' embeddings, save the instrument, rebuild and
+        hot-reload the tray profile, then start the live test. Tier B's
+        prototypes are made on the verifier's thread."""
+        flow, req = self.flow, self.enroll_request
+        try:
+            with self.lock:
+                vpe = enroll_instrument(self.model, [(v["image"], v["box"]) for v in flow.views], self.settings.search_size)
+            record = self.registry.add_instrument(req["name"], req["aliases"], req["expected"], req["kit"], req["length_mm"])
+            instrument_id = record["instrument_id"]
+            self.registry.set_vpe(instrument_id, vpe)
+            if req["kit"] == self.registry.active_kit:
+                self.rebuild_profile()
+            else:
+                self.load_instruments()
+            px_per_mm = self.px_per_mm(force=True)
+            if self.verifier is not None:
+                for k, v in enumerate(flow.views):
+                    job = {"kind": "learn", "track_id": -1000 - k, "instrument_id": instrument_id, "crop": v["crop"],
+                           "mask": v["mask"], "px_per_mm": px_per_mm, "source": "enroll"}
+                    while not self.verifier.submit(job):
+                        time.sleep(0.05)
+            # The test: the whole kit, so it has to stand out among the others.
+            kit = [i for i in self.registry.kit_instruments(req["kit"]) if i in self.profile]
+            flow.phase = "test"
+            flow.message = f"TEST: put the {record['canonical_name']} among other tools and say \"Sankalpa, track {record['canonical_name']}\""
+            log(f"enrolled {instrument_id!r}: {len(flow.views)} views; testing among {kit}")
+            toast(f"{record['canonical_name']} enrolled", flow.message)
+            self.track([], None, kit or [instrument_id])
+        except Exception as exc:
+            flow.phase = "failed"
+            flow.message = f"Enrolment failed: {type(exc).__name__}: {exc}"
+            log(flow.message)
+            toast("Enrolment failed", str(exc))
+
+    def correct_label(self, track_id: int, instrument_id: str) -> dict:
+        """Staff say what a box really is: the box's live masked crop becomes
+        another prototype of that instrument (so the verifier learns this
+        room's light and glare), and the box is named so at once."""
+        if self.registry is None or self.verifier is None:
+            return {"ok": False, "error": "the verifier is off (tracker_verifier = false)"}
+        resolved = instrument_id if self.registry.instrument(instrument_id) else self.registry.resolve(instrument_id)
+        if not resolved:
+            return {"ok": False, "error": f"no instrument {instrument_id!r}"}
+        last = self.track_last.get(int(track_id))
+        if last is None or self.last_frame is None or last[1] is None:
+            return {"ok": False, "error": f"no box #{track_id} in view"}
+        image, region = self.last_frame
+        crop, mask, _ = crop_for(image, region, last[0], last[1])
+        job = {"kind": "learn", "track_id": int(track_id), "instrument_id": resolved, "crop": crop, "mask": mask,
+               "px_per_mm": self.px_per_mm(), "box": last[0], "source": "correction"}
+        if not self.verifier.submit(job):
+            return {"ok": False, "error": "the verifier is busy; say it again"}
+        log(f"correction: #{track_id} is {resolved!r}")
+        return {"ok": True, "track_id": int(track_id), "instrument_id": resolved, "name": self.canonical(resolved)}
+
+    def count_snapshot(self, wait_s: float = 6.0) -> dict:
+        """A count to rely on: every steady instrument verified now (Tier B),
+        and the tally per instrument against the kit's expected counts."""
+        if not self.active:
+            return {"ok": False, "error": "nothing is being tracked"}
+        stable = list(self.snapshot.get("stable_objects", []))
+        events = []
+        if self.verifier is not None and self.last_frame is not None:
+            image, region = self.last_frame
+            for o in stable:
+                last = self.track_last.get(o["id"])
+                if not o.get("instrument_id") or last is None or last[1] is None:
+                    continue
+                crop, mask, _ = crop_for(image, region, last[0], last[1])
+                done = threading.Event()
+                if self.verifier.submit({"kind": "verify", "track_id": o["id"], "crop": crop, "mask": mask,
+                                         "px_per_mm": self.px_per_mm(), "box": last[0], "done": done,
+                                         "candidates": self.instruments}):
+                    events.append(done)
+            deadline = time.monotonic() + wait_s
+            for e in events:
+                e.wait(max(0.0, deadline - time.monotonic()))
+        tally: dict[str, int] = {}
+        objects = []
+        for o in stable:
+            v = self.verifier.results.get(o["id"]) if self.verifier else None
+            name = self.canonical(v["instrument_id"]) if v and v.get("instrument_id") else o["label"]
+            status = v["status"] if v else ("UNVERIFIED" if o.get("instrument_id") else "")
+            objects.append({**o, "name": name, "status": status, "verification": {k: v[k] for k in ("score", "margin", "reason", "best_guess") if k in v} if v else None})
+            key = name if status != "UNVERIFIED" else "UNVERIFIED"
+            tally[key] = tally.get(key, 0) + 1
+        expected = {}
+        if self.registry:
+            for i in self.instruments:
+                r = self.registry.instrument(i)
+                if r:
+                    expected[r["canonical_name"]] = r["default_tray_count"]
+        return {"ok": True, "count": len(objects), "tally": tally, "expected": expected,
+                "missing": {k: n - tally.get(k, 0) for k, n in expected.items() if tally.get(k, 0) < n},
+                "unverified": tally.get("UNVERIFIED", 0), "tray_clear": self.snapshot.get("tray_clear"), "objects": objects}
+
+    def px_per_mm(self, force: bool = False) -> float | None:
+        """Scale from the ArUco marker on the mat, looked for at most every 5 s."""
+        if not self.settings.aruco_marker_mm or self.last_frame is None:
+            return None
+        when, value = self.scale
+        if force or time.monotonic() - when > 5.0:
+            import instruments as ins
+
+            try:
+                value = ins.aruco_px_per_mm(self.last_frame[0], self.settings.aruco_marker_mm)
+            except Exception as exc:
+                log(f"aruco: {exc}")
+                value = None
+            self.scale = (time.monotonic(), value)
+        return value
 
     def stop(self) -> dict:
         with self.lock:
+            self.flow = None
             was = self.active
             self.active = False
             self.generation += 1
@@ -894,6 +1491,9 @@ class Tracker:
             "found": self.found,
             "source": self.source or "screen",
             "local_only": self.camera or not self.settings.ask_model,
+            "kit": self.registry.active_kit if self.registry else None,
+            "instruments": [self.canonical(i) for i in self.instruments] if self.active else [],
+            "enroll": self.flow.status() if self.flow else None,
             **(self.snapshot if self.active else {}),
         }
 
@@ -934,8 +1534,12 @@ class Tracker:
         is left for those (max_det), and `dedup` makes them one."""
         with self.lock:
             classes = list(self.classes or self.names)
+            owners = list(self.class_inst) or [None] * len(classes)
+            # agnostic_nms=False: YOLOE's predict merges overlapping names by
+            # default, and `dedup` needs them all to mark a near tie VERIFY.
             result = self.model.predict(
-                image, imgsz=size, conf=self.settings.confidence, verbose=False, max_det=self.settings.max_boxes * 4
+                image, imgsz=size, conf=self.settings.confidence, verbose=False, max_det=self.settings.max_boxes * 4,
+                agnostic_nms=False,
             )[0]
         # Buffer pixels to global points (a HiDPI grab is larger than its region).
         kx = region[2] / image.shape[1]
@@ -943,10 +1547,16 @@ class Tracker:
         found: list[Detection] = []
         confs = result.boxes.conf.tolist()
         self.last_conf = [round(c, 2) for c in confs]
-        for (x1, y1, x2, y2), cls, conf in zip(result.boxes.xyxy.tolist(), result.boxes.cls.tolist(), confs):
-            label = classes[int(cls)] if int(cls) < len(classes) else "object"
+        polygons = list(result.masks.xy) if result.masks is not None else []
+        for k, ((x1, y1, x2, y2), cls, conf) in enumerate(zip(result.boxes.xyxy.tolist(), result.boxes.cls.tolist(), confs)):
+            c = int(cls)
+            owner = owners[c] if c < len(owners) else None
+            label = self.canonical(owner) if owner else (classes[c] if c < len(classes) else "object")
             box = (region[0] + x1 * kx, region[1] + y1 * ky, (x2 - x1) * kx, (y2 - y1) * ky)
-            found.append(Detection(label, box, float(conf)))
+            polygon = None
+            if k < len(polygons) and len(polygons[k]) >= 3:
+                polygon = polygons[k] * [kx, ky] + [region[0], region[1]]
+            found.append(Detection(label, box, float(conf), None, owner, polygon))
         return found
 
     def count(self, raw: list[Detection], region: Box, whole: bool) -> tuple[list[Detection], list[tuple], dict]:
@@ -960,16 +1570,45 @@ class Tracker:
         found = dedup(things, s.dedup_iou, s.ambiguity_margin)[: s.max_boxes]
         ids = self.consensus.update(now, found, region=None if whole else region, hands=hands)
         views = {o["id"]: o for o in self.consensus.objects()}
-        extras = []
+        stable = self.consensus.stable_objects()
+        stable_ids = {o["id"] for o in stable}
         for d, i in zip(found, ids):
+            self.track_last[i] = (d.box, d.polygon, d.instrument_id)
+        for gone in set(self.track_last) - set(views):
+            self.track_last.pop(gone, None)
+            self.settle.pop(gone, None)
+        verdicts = self.verify_settled(now, found, ids, views, stable_ids)
+        extras = []
+        for k, (d, i) in enumerate(zip(found, ids)):
             extra: dict = {}
             if d.candidates:
                 extra.update(verify=True, candidates=d.candidates)
             if hands is not None and views.get(i, {}).get("held") == "HELD":
                 extra["held"] = "HELD"
+            if d.instrument_id:
+                extra["id"] = i
+                v = verdicts.get(i)
+                if v is not None:
+                    extra["status"] = v["status"]
+                    if v["status"] == "VERIFIED" and v.get("instrument_id"):
+                        d.label = self.canonical(v["instrument_id"])  # Tier B has the last word
+                    elif v["status"] == "UNVERIFIED":
+                        extra["verify"] = True
+                        if v.get("best_guess"):
+                            extra["candidates"] = [self.canonical(v["best_guess"]) + "?"]
             extras.append(extra)
-        stable = self.consensus.stable_objects()
+        if self.flow is not None and self.flow.phase == "waiting":
+            things = [d for d in found if d.label != HAND]
+            if self.flow.step(now, things, self.tray.value, len(hands or [])) == "capture":
+                self.capture_view(things[0])
+            if self.flow.phase == "saving":
+                self.finish_enrolment()
         hud: dict = {"count": len(stable), "fresh": fresh_count(list(views.values()))}
+        if self.flow is not None:
+            hud["enroll"] = self.flow.message
+        unverified = sum(1 for i in stable_ids if (verdicts.get(i) or {}).get("status") == "UNVERIFIED")
+        if unverified:
+            hud["unverified"] = unverified
         if any(o["ambiguous_candidates"] for o in stable):
             hud["verify"] = sum(1 for o in stable if o["ambiguous_candidates"])
         if hands is not None and whole:
@@ -980,11 +1619,42 @@ class Tracker:
         self.snapshot = {
             "count": hud["count"],
             "fresh_count": hud["fresh"],
-            "stable_objects": [{**o, "box": [round(v, 1) for v in o["box"]]} for o in stable],
+            "stable_objects": [
+                {**o, "box": [round(v, 1) for v in o["box"]],
+                 **({"verification": {k: verdicts[o["id"]].get(k) for k in ("status", "instrument_id", "best_guess", "score", "margin", "reason")}}
+                    if o["id"] in verdicts else {})}
+                for o in stable
+            ],
             "hands": len(hands) if hands is not None else None,
             "tray_clear": self.tray.value if hands is not None else None,
         }
         return found, extras, hud
+
+    def verify_settled(self, now: float, found: list[Detection], ids: list[int], views: dict, stable_ids: set) -> dict:
+        """Send settled instruments to the verifier (Tier B), at most one job
+        per track every `verify_every_s` or when it has moved; return the
+        verdicts known so far. Never waits: the live loop keeps its pace."""
+        if self.verifier is None or not self.verifier.banks or self.last_frame is None:
+            return {}
+        results = self.verifier.results
+        for d, i in zip(found, ids):
+            if not d.instrument_id or d.polygon is None:
+                continue
+            box, since = self.settle.get(i, (None, now))
+            if box is None or iou(box, d.box) < 0.9:
+                self.settle[i] = (d.box, now)
+                continue
+            settled = now - since >= 0.5 and i in stable_ids and views.get(i, {}).get("held") != "HELD"
+            if not settled:
+                continue
+            last = results.get(i)
+            stale = last is None or now - last["at"] > self.settings.verify_every_s or (last.get("box") and iou(last["box"], d.box) < 0.85)
+            if stale:
+                image, region = self.last_frame
+                crop, mask, _ = crop_for(image, region, d.box, d.polygon)
+                self.verifier.submit({"kind": "verify", "track_id": i, "crop": crop, "mask": mask, "box": d.box,
+                                      "px_per_mm": self.px_per_mm(), "candidates": self.instruments})
+        return {i: results[i] for i in ids if i in results}
 
     # -- camera mode
 
@@ -1271,7 +1941,8 @@ class Tracker:
                     # A camera picture is small: look at all of it every time,
                     # so hands anywhere in it are seen (TRAY CLEAR).
                     region = screen
-                    size = self.settings.follow_size if following else self.settings.search_size
+                    # One size always, the one instruments are enrolled at.
+                    size = self.settings.search_size
                 elif following:
                     region, size = search_window([b for _, b in tracks], screen), self.settings.follow_size
                 else:
@@ -1281,7 +1952,9 @@ class Tracker:
                         windows = visible_windows(screen)
                     spots = [(w, self.settings.window_size) for w in windows] + [(screen, self.settings.search_size)]
                     region, size = spots[turn % len(spots)]
-                raw = self.detect(self.grab(region), region, size)
+                image = self.grab(region)
+                raw = self.detect(image, region, size)
+                self.last_frame = (image, region)
             except Exception as exc:
                 log(f"frame failed: {type(exc).__name__}: {exc}")
                 time.sleep(0.3)
@@ -1376,7 +2049,28 @@ def serve(source: str | None = None) -> int:
                         names = [str(n)[:60] for n in request.get("names", []) if str(n).strip()][:8]
                         source = request.get("source")
                         source = str(source).strip()[:500] if source is not None else None
-                        reply = tracker.track(names, source) if names else {"ok": False, "error": "nothing to track"}
+                        instruments = [str(i)[:80] for i in request.get("instruments", []) if str(i).strip()][:16]
+                        if request.get("kit"):
+                            tracker.registry.set_active_kit(str(request["kit"]))
+                            tracker.rebuild_profile()
+                            instruments = instruments or ["*"]
+                        reply = tracker.track(names, source, instruments)
+                    elif cmd == "enroll":
+                        reply = tracker.enroll(request)
+                    elif cmd == "correct":
+                        reply = tracker.correct_label(int(request.get("track_id", -1)), str(request.get("instrument", "")))
+                    elif cmd == "snapshot":
+                        reply = tracker.count_snapshot()
+                    elif cmd == "reload":
+                        tracker.ready.wait(180)
+                        tracker.rebuild_profile()
+                        reply = {"ok": True, **tracker.registry.summary()}
+                    elif cmd == "kit":
+                        tracker.ready.wait(180)
+                        if request.get("use"):
+                            tracker.registry.set_active_kit(str(request["use"]))
+                            tracker.rebuild_profile()
+                        reply = {"ok": True, **tracker.registry.summary()}
                     elif cmd == "stop":
                         reply = tracker.stop()
                     elif cmd == "clear_focus":
