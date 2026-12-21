@@ -16,7 +16,8 @@ Say "Sankalpa", then a request:
 | A question ("what does this error mean?") | The model looks at the screen and answers in a toast. |
 | "Draw a box around …", "show me where …" | Boxes, arrows and labels drawn over the screen. |
 | "Open Notepad", "click Save", "type hello" | Drive mode: the real pointer and keyboard. Touch the mouse or keyboard, or press Esc twice, and it stops. A send, a delete or a payment asks first (Yes / No box). |
-| "Track the pen", "stop tracking" | A box that follows the thing on screen. |
+| "Track the pen", "stop tracking" | A box that follows the thing on screen (or camera with `--source`). |
+| "Start object detection", "Am I holding a pen?", "Focus on black pen" | Launches `object-detection\` in vision mode and answers webcam/holding queries aloud via Sankalpa's female TTS voice (`SANKALPA_VISION_PORT` default `47614`). |
 
 ## Install
 
@@ -67,15 +68,19 @@ The two files in `bin\` are links for Linux; ignore them.
 powershell -ExecutionPolicy Bypass -File windows\install.ps1
 ```
 
-It checks the tools, creates two Python environments (`.venv-track` for the tracker, `freefall\.venv` for the brain),
-builds the two programs, and copies `config\config.toml` to `%USERPROFILE%\.config\freefall\config.toml` (the model
+It checks the tools, creates the Python environments (`.venv-track` for the tracker, `object-detection\.venv` for webcam object detection, `freefall\.venv` for the brain),
+builds the two programs (`C:\ft` Cargo build directory into `target\release\`), and copies `config\config.toml` to `%USERPROFILE%\.config\freefall\config.toml` (the model
 settings; an existing file is kept). It is safe to run again at any time.
+
+To use the `object-detection\` component locally, place optional custom weights (`writing_tools_best.pt`) in `object-detection\models\`; `yolov8m-worldv2.pt` and `hand_landmarker.task` download automatically into `object-detection\models\` on first launch if internet access is available.
 
 ### 4. Your API key
 
 ```powershell
 setx OPENROUTER_API_KEY "sk-or-..."
 ```
+
+*(Optional: to use Google Gemini directly instead of OpenRouter, uncomment the Gemini provider in `config\config.toml` / `%USERPROFILE%\.config\freefall\config.toml` and run `setx GEMINI_API_KEY "..."`.)*
 
 Then open a new terminal again (`setx` does not change the one you are in).
 

@@ -5,3 +5,31 @@ __pycache__/
 .venv-track/
 models/
 rs/target/
+
+# Python environments, caches, logs, datasets, and build artifacts
+venv/
+env/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+runs/
+weights/
+datasets/
+*.log
+
+# Model weights and binary archives (including inside object-detection/)
+*.pt
+*.onnx
+*.task
+*.npz
+*.bin
+
+# Integrated object-detection local environments and weights
+object-detection/.venv/
+object-detection/venv/
+object-detection/models/
+object-detection/datasets/
+object-detection/runs/
+object-detection/weights/
+object-detection/.pytest_cache/

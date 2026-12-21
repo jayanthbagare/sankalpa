@@ -34,6 +34,8 @@ pub struct Config {
     pub cooldown_s: f64,
     pub play_chime: bool,
     pub notify: bool,
+    pub speak_answers: bool,
+    pub speech_rate: i32,
 }
 
 impl Default for Config {
@@ -67,6 +69,8 @@ impl Default for Config {
             cooldown_s: 1.5,
             play_chime: true,
             notify: true,
+            speak_answers: true,
+            speech_rate: 1,
         }
     }
 }
