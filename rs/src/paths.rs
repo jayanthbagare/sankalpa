@@ -35,6 +35,43 @@ pub fn state_dir() -> PathBuf {
     project_dir().join("state")
 }
 
+/// `state/`, made when missing and only for its owner: it holds what was
+/// said, what was answered, and the tray counts with their pictures.
+pub fn private_state_dir() -> std::io::Result<PathBuf> {
+    let dir = state_dir();
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+/// How a file in `state/` is opened for writing: readable by its owner only.
+pub fn private_file() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+const LOG_LIMIT: u64 = 5 * 1024 * 1024;
+
+/// A program's log in `state/`, to append to. A large one is put aside first
+/// (`NAME.old`, replacing the one before), so logs do not grow for ever.
+pub fn open_log(name: &str) -> std::io::Result<std::fs::File> {
+    let path = private_state_dir()?.join(name);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        std::fs::rename(&path, path.with_file_name(format!("{name}.old")))?;
+    }
+    private_file().append(true).open(path)
+}
+
 /// The interpreter of a Python virtualenv.
 pub fn venv_python(venv: &Path) -> PathBuf {
     if IS_WINDOWS {

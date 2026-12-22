@@ -37,6 +37,21 @@ pub struct TrackBox {
     pub id: Option<u64>,
     /// The look-alike verifier's word on it: "VERIFIED", "UNVERIFIED" or "".
     pub status: String,
+    /// During a tray count (src/counts.py item_roles): "matched", "extra",
+    /// "unverified" or "overlap" (a pile of tools); "" otherwise.
+    pub role: String,
+}
+
+/// A count's box colours: accounted for (green), extra (magenta), to check
+/// by eye (amber), a pile of tools (red). src/tracker.py ROLE_COLORS says the same.
+pub fn role_rgb(role: &str) -> Option<(u8, u8, u8)> {
+    match role {
+        "matched" => Some((60, 200, 90)),
+        "extra" => Some((220, 60, 200)),
+        "unverified" => Some((255, 191, 0)),
+        "overlap" => Some((230, 40, 40)),
+        _ => None,
+    }
 }
 
 impl TrackBox {
@@ -60,8 +75,20 @@ impl TrackBox {
         if self.held {
             tag += " · HELD";
         }
+        if self.role == "extra" {
+            tag += " · EXTRA";
+        }
         tag
     }
+}
+
+/// An instrument missing against the pre-op count, with its thumbnail from
+/// the pre-op tray picture (a file the tracker wrote).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ghost {
+    pub name: String,
+    pub n: u64,
+    pub thumb: String,
 }
 
 /// The tracker's tally, sent with its boxes.
@@ -75,6 +102,12 @@ pub struct Hud {
     pub enroll: String,
     /// None when hands are not watched.
     pub tray_clear: Option<bool>,
+    /// A tray count on screen: its state ("POST-OP SCAN 1: 1 MISSING ...").
+    pub reconcile: String,
+    /// A passing notice ("Hands detected — clear tray to count").
+    pub notice: String,
+    /// What is missing against the pre-op count.
+    pub missing: Vec<Ghost>,
 }
 
 impl Hud {
@@ -95,7 +128,15 @@ impl Hud {
         if !self.enroll.is_empty() {
             parts.push(self.enroll.clone());
         }
-        parts.join("  |  ")
+        // A count's state and a notice each on a line of their own
+        // (src/tracker.py hud_lines), then what is missing.
+        let mut lines = vec![parts.join("  |  ")];
+        lines.extend([&self.reconcile, &self.notice].into_iter().filter(|l| !l.is_empty()).cloned());
+        if !self.missing.is_empty() {
+            let names: Vec<String> = self.missing.iter().map(|g| format!("{} × {}", g.n, g.name)).collect();
+            lines.push(format!("MISSING vs PRE-OP: {}", names.join(", ")));
+        }
+        lines.join("\n")
     }
 }
 
@@ -113,6 +154,10 @@ pub enum Drawing {
 
 fn number(d: &Value, key: &str) -> Option<f64> {
     d.get(key)?.as_f64().filter(|v| v.is_finite())
+}
+
+fn text(d: &Value, key: &str, most: usize) -> String {
+    d.get(key).and_then(Value::as_str).map(|s| s.trim().chars().take(most).collect()).unwrap_or_default()
 }
 
 fn label(d: &Value, most: usize) -> String {
@@ -149,6 +194,7 @@ impl Drawing {
                         fresh: b.get("fresh").and_then(Value::as_bool).unwrap_or(true),
                         id: b.get("id").and_then(Value::as_u64),
                         status: b.get("status").and_then(Value::as_str).unwrap_or_default().chars().take(12).collect(),
+                        role: b.get("role").and_then(Value::as_str).filter(|r| role_rgb(r).is_some()).unwrap_or_default().to_string(),
                     });
                 }
                 boxes.truncate(16);
@@ -158,12 +204,76 @@ impl Drawing {
                     unverified: h.get("unverified").and_then(Value::as_u64).unwrap_or(0),
                     enroll: h.get("enroll").and_then(Value::as_str).unwrap_or_default().chars().take(120).collect(),
                     tray_clear: h.get("tray_clear").and_then(Value::as_bool),
+                    reconcile: text(h, "reconcile", 120),
+                    notice: text(h, "notice", 160),
+                    missing: h
+                        .get("missing")
+                        .and_then(Value::as_array)
+                        .map(|m| {
+                            m.iter()
+                                .take(8)
+                                .map(|g| Ghost {
+                                    name: text(g, "name", 40),
+                                    n: g.get("n").and_then(Value::as_u64).unwrap_or(1),
+                                    thumb: text(g, "thumb", 500),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 });
                 Drawing::Tracks(boxes, hud)
             }
             _ => return None,
         })
     }
+}
+
+/// What `sankalpa confirm` asks, and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfirmSpec {
+    pub title: String,
+    pub question: String,
+    pub seconds: f64,
+    pub allow: String,
+    pub deny: String,
+    /// Initials typed in the dialog (a count's sign-off); None: no field.
+    pub initials: Option<crate::count::SignOff>,
+}
+
+/// `sankalpa confirm [--title T] [--allow L] [--deny L] [--initials optional|single|dual] QUESTION [SECONDS]`.
+pub fn confirm_args(args: &[String]) -> Result<ConfirmSpec, String> {
+    let mut spec = ConfirmSpec {
+        title: "SANKALPA WANTS TO".into(),
+        question: String::new(),
+        seconds: 30.0,
+        allow: "Allow".into(),
+        deny: "Deny".into(),
+        initials: None,
+    };
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if !matches!(flag, "--title" | "--allow" | "--deny" | "--initials") {
+            rest.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        let value = args.get(i + 1).ok_or_else(|| format!("{flag} needs a value"))?.clone();
+        match flag {
+            "--title" => spec.title = value,
+            "--allow" => spec.allow = value,
+            "--deny" => spec.deny = value,
+            _ => spec.initials = Some(crate::count::SignOff::parse(&value).ok_or(format!("--initials {value}: optional, single or dual"))?),
+        }
+        i += 2;
+    }
+    spec.question = rest.first().map(|q| q.trim().to_string()).unwrap_or_default();
+    if spec.question.is_empty() {
+        return Err("no question to ask".into());
+    }
+    spec.seconds = rest.get(1).and_then(|s| s.parse::<f64>().ok()).unwrap_or(30.0).clamp(5.0, 180.0);
+    Ok(spec)
 }
 
 /// The toast's letter size: a short answer is shown large.
@@ -234,6 +344,7 @@ mod tests {
             fresh: true,
             id: None,
             status: String::new(),
+            role: String::new(),
         };
         let tracks = Drawing::parse(r#"{"shape":"tracks","boxes":[{"x":1,"y":2,"w":3,"h":4,"label":"pen"}]}"#);
         assert_eq!(tracks, Some(Drawing::Tracks(vec![pen.clone()], None)));
@@ -245,7 +356,16 @@ mod tests {
         assert_eq!(boxes, vec![want]);
         assert_eq!(boxes[0].tag(), "pen · VERIFY (pencil) · HELD");
         assert_eq!(hud.text(), "1 OBJECT  |  1 TO VERIFY  |  HANDS IN FRAME");
-        let hud = Hud { count: 3, verify: 0, unverified: 0, enroll: String::new(), tray_clear: Some(true) };
+        let hud = Hud {
+            count: 3,
+            verify: 0,
+            unverified: 0,
+            enroll: String::new(),
+            tray_clear: Some(true),
+            reconcile: String::new(),
+            notice: String::new(),
+            missing: vec![],
+        };
         assert_eq!(hud.text(), "3 OBJECTS  |  TRAY CLEAR");
         // An enrolled instrument the verifier is not sure of, and an enrolment under way.
         let line = r#"{"shape":"tracks","boxes":[{"x":1,"y":2,"w":3,"h":4,"label":"DeBakey forceps","id":7,"status":"UNVERIFIED","verify":true,"candidates":["Adson forceps?"]}],"hud":{"count":1,"unverified":1,"enroll":"View 2/4 taken","tray_clear":true}}"#;
@@ -255,6 +375,42 @@ mod tests {
         for junk in ["", "junk", "[]", r#"{"shape":"rect","x":1}"#, r#"{"shape":"star"}"#, r#"{"shape":"circle","x":"a","y":1,"r":2}"#] {
             assert_eq!(Drawing::parse(junk), None, "{junk}");
         }
+    }
+
+    #[test]
+    fn a_count_on_screen() {
+        let line = r#"{"shape":"tracks","boxes":[
+            {"x":1,"y":2,"w":3,"h":4,"label":"Kocher clamp","id":3,"role":"matched"},
+            {"x":1,"y":2,"w":3,"h":4,"label":"Adson forceps","id":4,"role":"extra"},
+            {"x":1,"y":2,"w":3,"h":4,"label":"OVERLAPPING TOOLS — PLEASE SEPARATE","id":5,"role":"overlap"},
+            {"x":1,"y":2,"w":3,"h":4,"label":"pen","role":"sparkly"}],
+            "hud":{"count":3,"tray_clear":false,"reconcile":"POST-OP SCAN 1: 1 MISSING","notice":"Hands detected — clear tray to count",
+                   "missing":[{"name":"Kocher clamp","n":1,"thumb":"/x/pre-01-kocher.jpg"}]}}"#;
+        let Some(Drawing::Tracks(boxes, Some(hud))) = Drawing::parse(&line.replace('\n', "")) else { panic!("{line}") };
+        let roles: Vec<&str> = boxes.iter().map(|b| b.role.as_str()).collect();
+        assert_eq!(roles, ["matched", "extra", "overlap", ""]); // an unknown role is no role
+        assert_eq!(boxes[1].tag(), "#4 Adson forceps · EXTRA");
+        assert_eq!(boxes[2].tag(), "#5 OVERLAPPING TOOLS — PLEASE SEPARATE");
+        assert_eq!((role_rgb("overlap"), role_rgb("")), (Some((230, 40, 40)), None));
+        assert_eq!(hud.missing, vec![Ghost { name: "Kocher clamp".into(), n: 1, thumb: "/x/pre-01-kocher.jpg".into() }]);
+        assert_eq!(
+            hud.text(),
+            "3 OBJECTS  |  HANDS IN FRAME\nPOST-OP SCAN 1: 1 MISSING\nHands detected — clear tray to count\nMISSING vs PRE-OP: 1 × Kocher clamp"
+        );
+    }
+
+    #[test]
+    fn confirm_questions_and_their_options() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // The brain's form is unchanged.
+        let spec = confirm_args(&s(&["Send the email?", "20"])).unwrap();
+        assert_eq!((spec.title.as_str(), spec.question.as_str(), spec.seconds, spec.initials), ("SANKALPA WANTS TO", "Send the email?", 20.0, None));
+        let spec = confirm_args(&s(&["--title", "CONFIRM PRE-OP COUNT", "--initials", "dual", "--allow", "Confirm", "7 counted", "500"])).unwrap();
+        assert_eq!((spec.title.as_str(), spec.allow.as_str(), spec.seconds), ("CONFIRM PRE-OP COUNT", "Confirm", 180.0));
+        assert_eq!(spec.initials, Some(crate::count::SignOff::Dual));
+        assert!(confirm_args(&s(&["--initials", "triple", "q"])).is_err());
+        assert!(confirm_args(&s(&["--title"])).is_err());
+        assert!(confirm_args(&s(&[])).is_err());
     }
 
     #[test]

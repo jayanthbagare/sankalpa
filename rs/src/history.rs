@@ -1,6 +1,8 @@
 //! The last five requests, for debugging: `state/recent-requests.json` and
 //! the same as text in `state/recent-requests.log`.
 
+use std::io::Write;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -118,14 +120,13 @@ pub fn load() -> Vec<Value> {
 /// Write the history with `record` in it. A failure is a warning: a run
 /// never stops because its log could not be written.
 pub fn save(record: &Record) {
-    let dir = paths::state_dir();
     let result = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(&dir)?;
+        let dir = paths::private_state_dir()?;
         let all = merged(record, load());
         let json = serde_json::to_string_pretty(&all).unwrap_or_else(|_| "[]".into()) + "\n";
         for (name, body) in [("recent-requests.json", json), ("recent-requests.log", format_log(&all))] {
             let tmp = dir.join(format!("{name}.tmp"));
-            std::fs::write(&tmp, body)?;
+            paths::private_file().write(true).truncate(true).open(&tmp)?.write_all(body.as_bytes())?;
             std::fs::rename(&tmp, dir.join(name))?;
         }
         Ok(())

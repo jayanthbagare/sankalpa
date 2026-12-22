@@ -171,8 +171,7 @@ fn brain_log_path() -> PathBuf {
 /// it keeps listening after this run ends and the next request reuses it:
 /// starting a fresh brain for every request costs a second or more.
 fn start_brain() -> std::io::Result<()> {
-    std::fs::create_dir_all(paths::state_dir())?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(brain_log_path())?;
+    let log = paths::open_log("brain.log")?;
     let cmd = brain_command();
     let mut command = Command::new(&cmd[0]);
     command
@@ -428,6 +427,18 @@ pub fn main(args: &[String]) -> i32 {
     });
 
     let code = (|| -> Result<i32, String> {
+        // Every mode sends pictures of the screen to the model in the cloud,
+        // and in camera mode the tray is on the screen (the camera window).
+        if crate::track::camera_on() {
+            return Err("the camera is on, and a request like this sends a picture of the screen, with the tray in it, \
+                        to the cloud model: say \"clear focus\" first"
+                .into());
+        }
+        if crate::vision::is_bridge_alive() {
+            return Err("object detection is on, and a request like this sends a picture of the screen, with its camera \
+                        window in it, to the cloud model: say \"stop object detection\" first"
+                .into());
+        }
         if !port_open(BRAIN_PORT) {
             // The brain is started detached and left running, so the next
             // request reuses it instead of paying its start-up again.

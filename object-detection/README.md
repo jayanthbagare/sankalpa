@@ -41,7 +41,7 @@ sankalpa/object-detection/
 4. `HandDetector` (`src/hand_detector.py`) downscales frames up to `hand_inference_max_width` (`640` px), runs MediaPipe Hands (`RunningMode.VIDEO` with monotonic timestamps when supported), and projects 21 landmarks back to original frame pixels.
 5. `assess_scene()` (`src/holding_logic.py`) computes hand-size-normalized landmark distances, grip geometry, and partial-occlusion guards to produce explicit **`HELD`**, **`NOT_HELD`**, or **`UNKNOWN`** outcomes.
 6. `ObjectDetectionApp` (`src/application.py`) updates `SharedDetectionState` asynchronously and renders the OpenCV HUD using single-copy ROI blending (`render_hud`).
-7. `VoiceAssistant` (`src/voice_assistant.py`) stays active continuously with pipelined async STT capture (`voice-stt-worker`), clamped dynamic mic calibration, transient stream auto-recovery, and responsive `200` WPM `SpeechOutput` (`src/speech_output.py`).
+7. `VoiceAssistant` (`src/voice_assistant.py`) understands the questions Sankalpa passes on and answers them from the latest scene. It does not listen itself.
 
 ---
 
@@ -126,7 +126,6 @@ python main.py --bridge-port 47614         # Configure loopback TCP port (defaul
 python main.py --no-bridge                 # Disable loopback TCP bridge for standalone-only run
 python main.py --hand-conf 0.55 --hold-norm 0.35 --mic-index 0
 python main.py --fullscreen                # Launch directly in full-screen display mode
-python main.py --no-voice                  # Start muted (press V in window to enable)
 python main.py --no-color                  # Disable HSV color prefixing
 python main.py --no-small-roi              # Disable automatic zoomed hand-ROI pass
 python main.py --classes pen cup bottle    # Restrict detection to specific classes
@@ -177,7 +176,6 @@ All runtime settings live in `AppConfig` (`config.py`), with key settings expose
 | Control | Action |
 |---|---|
 | **`Q`** | Quit and release webcam/threads cleanly |
-| **`V`** | Toggle voice recognition ON / OFF (muted) |
 | **`S`** | Show and speak the current detection status |
 | **`C`** / **`Esc`** / click **`[X] Remove Focus`** | Remove active color/object focus and show all objects normally |
 | **`F`** | Toggle Fullscreen / Resizable Window |
@@ -186,7 +184,7 @@ All runtime settings live in `AppConfig` (`config.py`), with key settings expose
 
 ## Testing Voice Commands
 
-Once the window opens and the HUD shows `Voice: Listening...`, speak clearly into your microphone:
+Once the window is open, say these to Sankalpa, after its wake word:
 
 | Example Question | Grounded Response Behavior |
 |---|---|
@@ -235,7 +233,7 @@ pytest -v
 
 ## Known Limitations
 
-- **Google Speech Recognition requires internet access:** `SpeechRecognition`'s `recognize_google()` sends audio snippets to Google's web STT endpoint. If offline, video detection continues working and the HUD displays `Voice: STT offline / API error`.
+- **No microphone here:** Sankalpa listens and transcribes on the computer. This app's older listener sends microphone audio to Google (`recognize_google()`); it is never started, and refuses to start unless `SANKALPA_ALLOW_GOOGLE_SPEECH=1`. Do not set that where patients or staff can be heard.
 - **2D monocular depth ambiguity:** Because a standard webcam has no depth sensor, placing a hand directly in front of or behind a pen resting on a table in 2D image space can still align fingertips with the box and appear held or `UNKNOWN`.
 - **Dynamic lighting & HSV colors:** Strong warm/yellow indoor lighting or heavy glare on glossy plastics can shift HSV color classifications; dimming/focus thresholds assume typical neutral indoor lighting.
 - **CPU speed with large class lists:** Running YOLO-World (`yolov8m-worldv2.pt`) on CPU at `640` px across `55` pruned classes runs at ~5–6 inference FPS while the camera display stays smooth, though lower-spec CPUs may benefit from `--classes pen cup bottle` or `--imgsz 448`.

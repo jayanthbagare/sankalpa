@@ -34,6 +34,9 @@ pub struct Config {
     pub cooldown_s: f64,
     pub play_chime: bool,
     pub notify: bool,
+    /// Who confirms a tray count (`sankalpa count`): "optional" initials,
+    /// "single" (initials needed) or "dual" (two people's, "AB/CD").
+    pub count_signoff: String,
     pub speak_answers: bool,
     pub speech_rate: i32,
 }
@@ -69,6 +72,7 @@ impl Default for Config {
             cooldown_s: 1.5,
             play_chime: true,
             notify: true,
+            count_signoff: "optional".into(),
             speak_answers: true,
             speech_rate: 1,
         }

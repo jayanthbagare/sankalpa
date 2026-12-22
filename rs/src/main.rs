@@ -3,6 +3,7 @@
 
 mod cli;
 mod config;
+mod count;
 mod enroll;
 mod focus;
 mod gui;
@@ -37,10 +38,14 @@ const USAGE: &str = "usage: sankalpa <command>
                                                query integrated object-detection webcam bridge
   enroll --name NAME [--alias A,B] [--expected N] [--kit KIT]
                                                teach an instrument by showing it to the camera
+  count --phase pre|post | --recount | --fix N | --show [ID] | --list
+                                               pre- / post-op tray counts, confirmed by a person (an aid
+                                               beside the mandatory manual count, never instead of it)
   route TEXT                                   where a spoken request would go
   toast [--title T] [--duration S] [--opacity O] TEXT   show an answer
+  confirm [--title T] [--initials optional|single|dual] QUESTION SECONDS
+                                               ask Allow / Deny; exit status 0 is allow (initials on stdout)
   speak TEXT                                   speak TEXT aloud with Sankalpa's female voice
-  confirm QUESTION SECONDS                     ask Allow / Deny; exit status 0 is allow
   overlay [--demo]                             draw JSON drawings from standard input";
 
 fn main() {
@@ -81,35 +86,24 @@ fn main() {
         Some("track") => track::main(&args[1..]),
         Some("vision") => vision::main(&args[1..]),
         Some("enroll") => enroll::main(&args[1..]),
+        Some("count") => count::main(&args[1..]),
         Some("route") => {
             let cfg = config::Config::load();
             let raw = args[1..].join(" ");
             let rules = text::Rules::new(&cfg);
             let said = rules.wake_command(&raw).filter(|s| !s.is_empty()).unwrap_or(raw);
-            let routed_vision = if vision::is_explicit_vision_command(&said)
-                || (vision::is_clear_focus(&said) && vision::is_bridge_alive())
-            {
-                vision::parse(&said)
-            } else {
-                None
-            };
-            if let Some(req) = routed_vision {
-                println!("vision {req:?}");
-            } else {
-                match track::parse(&said) {
-                    Some(request) => {
-                        let message = request.message_with(&instruments::Registry::load());
-                        match message.get("instruments") {
-                            Some(ids) => println!("track {request:?} -> instruments {ids}"),
-                            None if matches!(request, track::Request::Correct(..)) => println!("track {request:?} -> {}", message["instrument"]),
-                            None => println!("track {request:?}"),
-                        }
+            let registry = instruments::Registry::load();
+            match vision::decide(&said, &registry, &vision::Running::now()) {
+                vision::Target::Tracker(request) => {
+                    let message = request.message_with(&registry);
+                    match message.get("instruments") {
+                        Some(ids) => println!("track {request:?} -> instruments {ids}"),
+                        None if matches!(request, track::Request::Correct(..)) => println!("track {request:?} -> {}", message["instrument"]),
+                        None => println!("track {request:?}"),
                     }
-                    None => match vision::parse(&said) {
-                        Some(req) => println!("vision {req:?}"),
-                        None => println!("{}", rules.mode(&cfg, &said)),
-                    },
                 }
+                vision::Target::Vision(request) => println!("vision {request:?}"),
+                vision::Target::Freefall => println!("{}", rules.mode(&cfg, &said)),
             }
             0
         }
@@ -131,16 +125,23 @@ fn main() {
                 0
             }
         }
-        Some("confirm") => {
-            let question = args.get(1).map(String::as_str).unwrap_or_default().trim();
-            let seconds = args.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(30.0).clamp(5.0, 120.0);
-            if question.is_empty() {
-                1
-            } else {
-                eprintln!("confirm: asking {question:?} for {seconds:.0} s");
-                gui::confirm(question, seconds)
+        Some("confirm") => match gui::confirm_args(&args[1..]) {
+            Ok(spec) => {
+                eprintln!("confirm: asking {:?} for {:.0} s", spec.question, spec.seconds);
+                match gui::confirm(&spec) {
+                    // Initials typed in the dialog, for the caller (`sankalpa count`).
+                    Some(initials) => {
+                        println!("{initials}");
+                        0
+                    }
+                    None => 1,
+                }
             }
-        }
+            Err(error) => {
+                eprintln!("confirm: {error}");
+                1
+            }
+        },
         Some("overlay") => {
             let ttl = config::Config::load().overlay_duration_s.max(2.0);
             gui::overlay(ttl, args.iter().any(|a| a == "--demo"))

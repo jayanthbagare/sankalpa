@@ -1,9 +1,14 @@
 //! Sankalpa's chime (a gentle tone and its fifth) and notifications.
 
+#[cfg(windows)]
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+#[cfg(windows)]
+use std::process::{Child, ChildStdin};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+#[cfg(windows)]
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -209,9 +214,9 @@ fn speak_loop(rx: std::sync::mpsc::Receiver<(String, i32)>) {
     for (text, _rate) in rx {
         SPEAKING.store(true, Ordering::SeqCst);
         for (prog, args) in [
-            ("spd-say", vec!["--wait", "-t", "female1", text.as_str()]),
-            ("espeak-ng", vec!["-v", "en+f3", text.as_str()]),
-            ("espeak", vec!["-v", "en+f3", text.as_str()]),
+            ("spd-say", vec!["--wait", "-t", "female1", "--", text.as_str()]),
+            ("espeak-ng", vec!["-v", "en+f3", "--", text.as_str()]),
+            ("espeak", vec!["-v", "en+f3", "--", text.as_str()]),
         ] {
             let mut cmd = Command::new(prog);
             cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

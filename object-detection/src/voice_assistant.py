@@ -538,7 +538,7 @@ def _parse_intent_with_gemini(
         f"Known object classes include: {', '.join(known_classes[:40])}. "
         f"User utterance: {json.dumps(text)}"
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
@@ -546,7 +546,8 @@ def _parse_intent_with_gemini(
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        # In a header, not the address: addresses end up in logs and proxies.
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
     try:
@@ -988,6 +989,10 @@ def select_best_transcript(
     return best_cand
 
 
+# Room audio must not leave the computer by accident: see VoiceAssistant.start().
+GOOGLE_SPEECH_ENV = "SANKALPA_ALLOW_GOOGLE_SPEECH"
+
+
 class VoiceAssistant:
     """Background voice listener using SpeechRecognition and pipelined async STT."""
 
@@ -1069,6 +1074,16 @@ class VoiceAssistant:
         """Start the background mic capture and STT recognition threads."""
         if self._thread is not None and self._thread.is_alive():
             return self.available
+
+        if os.environ.get(GOOGLE_SPEECH_ENV) != "1":
+            self.available = False
+            self._mic_failed = True
+            self.shared_state.set_voice_status("Off (Sankalpa listens)")
+            print(
+                f"[INFO] This listener sends microphone audio to Google, so it stays off unless {GOOGLE_SPEECH_ENV}=1. "
+                "Sankalpa's own listener works on this computer."
+            )
+            return False
 
         if sr is None:
             self.available = False

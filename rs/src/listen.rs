@@ -89,13 +89,32 @@ impl Listener {
     }
 
     /// "Track the pen" / "stop tracking" / enroll / count: runs in the background so listening stays responsive.
-    fn dispatch_tracking(&self, cfg: &Config, said: &str) -> bool {
-        let Some(request) = track::parse(said) else { return false };
+    fn dispatch_tracking(&self, cfg: &Config, request: track::Request, registry: crate::instruments::Registry) {
         let cfg = cfg.clone();
         sound::chime(&cfg, false);
+        // A tray count runs on its own (a few seconds, then a person confirms
+        // it on the workstation).
+        if let track::Request::Count(phase) = &request {
+            let mut cmd = Command::new(paths::this_program());
+            cmd.args(["count", "--voice"]);
+            if *phase == crate::count::Phase::Recount {
+                cmd.arg("--recount");
+            } else {
+                cmd.args(["--phase", phase.word()]);
+            }
+            cmd.stdin(Stdio::null()).stdout(Stdio::null());
+            crate::proc::detach(&mut cmd);
+            crate::proc::no_window(&mut cmd);
+            let result = cmd.spawn();
+            log(&format!("tray count {phase:?}: {}", if result.is_ok() { "started" } else { "failed to start" }));
+            if let Err(err) = result {
+                sound::notify(&cfg, &format!("{} · Count not started", cfg.title()), &err.to_string(), true);
+                sound::speak(&cfg, "The count did not start.");
+            }
+            return;
+        }
         std::thread::spawn(move || {
             let started = Instant::now();
-            let registry = crate::instruments::Registry::load();
             let reply = track::send(&request.message_with(&registry), request.starts_daemon());
             log(&format!("tracker {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
             let title = cfg.title();
@@ -109,12 +128,10 @@ impl Listener {
                 sound::speak(&cfg, &heading);
             }
         });
-        true
     }
 
     /// Integrated `object-detection/` handler: runs on a background thread so listening never freezes.
-    fn dispatch_vision(&self, cfg: &Config, said: &str) -> bool {
-        let Some(request) = vision::parse(said) else { return false };
+    fn dispatch_vision(&self, cfg: &Config, request: vision::Request) {
         let cfg = cfg.clone();
         let title = cfg.title();
         sound::chime(&cfg, false);
@@ -142,23 +159,14 @@ impl Listener {
                 sound::speak(&cfg, err);
             }
         });
-        true
     }
 
     fn dispatch(&self, cfg: &Config, said: &str, source: &str, raw: &str) {
-        if vision::is_explicit_vision_command(said) && self.dispatch_vision(cfg, said) {
-            return;
-        }
-        // Only intercept "clear focus" / "show all" for object-detection when its bridge is actually running;
-        // otherwise preserve upstream hands-free clear-focus for the native tracker.
-        if vision::is_clear_focus(said) && vision::is_bridge_alive() && self.dispatch_vision(cfg, said) {
-            return;
-        }
-        if self.dispatch_tracking(cfg, said) {
-            return;
-        }
-        if self.dispatch_vision(cfg, said) {
-            return;
+        let registry = crate::instruments::Registry::load();
+        match vision::decide(said, &registry, &vision::Running::now()) {
+            vision::Target::Tracker(request) => return self.dispatch_tracking(cfg, request, registry),
+            vision::Target::Vision(request) => return self.dispatch_vision(cfg, request),
+            vision::Target::Freefall => {}
         }
         let mode = self.rules.lock().unwrap().mode(cfg, said);
         let title = cfg.title();
@@ -195,7 +203,9 @@ impl Listener {
                 let stdout = child.stdout.take();
                 std::thread::spawn(move || {
                     if let Some(out) = stdout {
-                        for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        // Read to the end whatever is in it: a closed pipe would stop the run.
+                        for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
+                            let line = String::from_utf8_lossy(&line);
                             if let Some(body) = line.trim().strip_prefix("say:") {
                                 let spoken = body.trim();
                                 if !spoken.is_empty() {
@@ -281,7 +291,8 @@ impl Listener {
             log(&format!("heard armed command ({ms}ms): {said:?}"));
             self.dispatch(&cfg, &said, "voice-armed", &said);
         } else {
-            log(&format!("heard (no wake word, {ms}ms): {said:?}"));
+            // Not addressed to Sankalpa: what people in the room say is never written down.
+            log(&format!("heard speech without the wake word ({seconds:.1}s audio, {ms}ms)"));
         }
     }
 }
@@ -300,6 +311,9 @@ fn tracking_note(request: &track::Request, reply: &serde_json::Value) -> (String
             reply["enrolling"]["message"].as_str().unwrap_or_default().to_string(),
         ),
         track::Request::Correct(n, _) => (format!("#{n} is {}", reply["name"].as_str().unwrap_or("?")), "Learned from this view".into()),
+        track::Request::Count(_) => ("Counting the tray".into(), String::new()),
+        track::Request::Fix(n) => (format!("#{n} is {}", reply["name"].as_str().unwrap_or("?")), "Confirmed by staff; learned from this view".into()),
+        track::Request::Locate(_) => (reply["message"].as_str().unwrap_or("Not found").to_string(), String::new()),
         track::Request::Snapshot => {
             let mut parts: Vec<String> = reply["tally"]
                 .as_object()
@@ -360,9 +374,10 @@ fn hear_file(cfg: &Config, path: &str) -> i32 {
         let goes = match rules.wake_command(&said) {
             None => "no wake word".to_string(),
             Some(command) if command.is_empty() => "wake word alone: armed".to_string(),
-            Some(command) => match track::parse(&command) {
-                Some(request) => format!("tracker {request:?}"),
-                None => format!("{} {command:?}", rules.mode(cfg, &command)),
+            Some(command) => match vision::decide(&command, &crate::instruments::Registry::load(), &vision::Running::now()) {
+                vision::Target::Tracker(request) => format!("tracker {request:?}"),
+                vision::Target::Vision(request) => format!("vision {request:?}"),
+                vision::Target::Freefall => format!("{} {command:?}", rules.mode(cfg, &command)),
             },
         };
         println!(

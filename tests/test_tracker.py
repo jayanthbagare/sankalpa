@@ -5,6 +5,7 @@
 """
 import os
 import sys
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -594,6 +595,641 @@ class ModelParsing(unittest.TestCase):
             finally:
                 os.environ.pop("TEST_GEM_KEY", None) if old_g is None else os.environ.__setitem__("TEST_GEM_KEY", old_g)
                 os.environ.pop("TEST_OAI_KEY", None) if old_o is None else os.environ.__setitem__("TEST_OAI_KEY", old_o)
+
+
+# ------------------------------------------------------------------ tray counts (src/counts.py)
+
+import counts as cs  # noqa: E402
+
+FRAME = (0.0, 0.0, 1200.0, 900.0)
+NAMES = {"kocher": "Kocher clamp", "metz": "Metzenbaum scissors", "adson": "Adson forceps"}
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "count_session.json"
+
+
+def obj(tid, instrument, box=(100.0, 100.0, 60.0, 240.0)):
+    """A stable object as Consensus.stable_objects gives it."""
+    return {"id": tid, "label": NAMES.get(instrument, instrument), "instrument_id": instrument, "box": box}
+
+
+def item(tid, instrument, status="VERIFIED", overlap=None, box=(100.0, 100.0, 60.0, 240.0)):
+    v = {"status": status, "instrument_id": instrument if status == "VERIFIED" else None, "best_guess": instrument,
+         "score": 0.8 if status == "VERIFIED" else 0.5, "margin": 0.1, "reason": ""}
+    return cs.make_item(tid, instrument, v, box, FRAME, {"area": 5000.0, "solidity": 0.7}, overlap, NAMES)
+
+
+def capture(items):
+    return {"captured_at": cs.now_iso(), "image": "x/tray.jpg", "image_annotated": "x/tray-annotated.jpg",
+            "frame": list(FRAME), "items": items}
+
+
+class CountGate(unittest.TestCase):
+    """Hand-in-frame count rejection: never a count with tray_clear false."""
+
+    def test_hands_in_frame_refuses_the_count(self):
+        self.assertEqual(cs.gate(False), cs.HANDS_MESSAGE)
+        self.assertEqual(cs.HANDS_MESSAGE, "Hands detected \u2014 clear tray to count")
+        self.assertIsNone(cs.gate(True))
+        # Hands not watched at all: no count either (nothing can gate it).
+        self.assertIn("not being watched", cs.gate(None))
+
+    def test_a_hand_during_the_window_spoils_the_count(self):
+        agg = cs.Aggregator(1.75)
+        agg.feed(0.0, [obj(1, "kocher")], True)
+        agg.feed(0.5, [obj(1, "kocher")], True)
+        agg.feed(0.9, [obj(1, "kocher")], False)  # a hand comes in
+        self.assertTrue(agg.done.is_set())
+        self.assertEqual(agg.error, cs.HANDS_MESSAGE)
+        self.assertIsNone(agg.result)
+        agg.feed(3.0, [obj(1, "kocher")], True)  # nothing after it is taken
+        self.assertIsNone(agg.result)
+
+    def test_the_window_is_one_and_a_half_to_two_seconds(self):
+        self.assertEqual(cs.Aggregator(0.2).window_s, 1.5)
+        self.assertEqual(cs.Aggregator(9.0).window_s, 2.0)
+        agg = cs.Aggregator(1.75)
+        frames = [k * 0.1 for k in range(30)]
+        for now in frames:
+            if agg.done.is_set():
+                break
+            # Track 2 drops out of most frames: a flicker is not counted.
+            stable = [obj(1, "kocher"), obj(3, "metz")] + ([obj(2, "adson")] if now < 0.3 else [])
+            agg.feed(now, stable, True)
+        self.assertTrue(agg.done.is_set())
+        self.assertEqual(agg.error, "")
+        self.assertGreaterEqual(agg.frames, 17)  # not before 1.75 s of frames
+        self.assertEqual([r["id"] for r in agg.result], [1, 3])
+        self.assertEqual(agg.result[0]["instrument_id"], "kocher")
+
+    def test_the_majority_name_wins_over_the_window(self):
+        agg = cs.Aggregator(1.5)
+        for k in range(20):
+            agg.feed(k * 0.1, [obj(1, "adson" if k % 4 == 0 else "kocher")], True)
+        self.assertEqual(agg.result[0]["instrument_id"], "kocher")
+
+
+class PrePostDiff(unittest.TestCase):
+    """Exact pre/post diff math: matched, missing, extra, unverified."""
+
+    def test_matched_missing_extra_and_unverified(self):
+        pre = {"kocher": 3, "metz": 2, "adson": 1}
+        post = [item(1, "kocher"), item(2, "kocher"), item(3, "metz"), item(4, "metz"), item(5, "metz"),
+                item(6, "adson", status="UNVERIFIED")]
+        d = cs.diff_counts(pre, post)
+        self.assertEqual(d["matched"], {"kocher": 2, "metz": 2})
+        self.assertEqual(d["missing"], {"kocher": 1, "adson": 1})  # an amber one counts as nothing
+        self.assertEqual(d["extra"], {"metz": 1})
+        self.assertEqual((d["unverified"], d["overlaps"], d["pre_total"], d["post_total"]), (1, 0, 6, 6))
+        self.assertFalse(d["balanced"])
+        self.assertEqual(cs.item_roles(pre, post), ["matched", "matched", "matched", "matched", "extra", "unverified"])
+
+    def test_a_full_match_is_balanced(self):
+        pre = {"kocher": 2, "metz": 1}
+        d = cs.diff_counts(pre, [item(1, "metz"), item(2, "kocher"), item(3, "kocher")])
+        self.assertEqual((d["matched"], d["missing"], d["extra"], d["unverified"]), ({"kocher": 2, "metz": 1}, {}, {}, 0))
+        self.assertTrue(d["balanced"])
+
+    def test_everything_missing_and_an_empty_pre(self):
+        self.assertEqual(cs.diff_counts({"kocher": 2}, [])["missing"], {"kocher": 2})
+        d = cs.diff_counts({}, [item(1, "metz")])
+        self.assertEqual((d["extra"], d["balanced"]), ({"metz": 1}, False))
+
+    def test_a_pile_is_never_balanced(self):
+        d = cs.diff_counts({"kocher": 1}, [item(1, "kocher", overlap="2.1x the area of one")])
+        self.assertEqual((d["matched"], d["overlaps"], d["balanced"]), ({"kocher": 1}, 1, False))
+        self.assertEqual(cs.item_roles({"kocher": 1}, [item(1, "kocher", overlap="x")]), ["overlap"])
+
+    def test_the_ghost_is_the_very_tool_that_went(self):
+        left, mid, right = (100.0, 300.0, 60.0, 240.0), (500.0, 300.0, 60.0, 240.0), (900.0, 300.0, 60.0, 240.0)
+        pre = [item(1, "kocher", box=left), item(2, "kocher", box=mid), item(3, "kocher", box=right), item(4, "metz", box=mid)]
+        # The middle Kocher went; the others moved a little.
+        post = [item(7, "kocher", box=(905.0, 310.0, 60.0, 240.0)), item(8, "kocher", box=(96.0, 298.0, 60.0, 240.0))]
+        self.assertEqual([it["track_id"] for it in cs.missing_refs(pre, post, "kocher", 1)], [2])
+        self.assertEqual([it["track_id"] for it in cs.missing_refs(pre, [], "kocher", 2)], [1, 2])
+        self.assertEqual(cs.missing_refs(pre, post, "adson", 1), [])
+
+    def test_without_the_verifier_nothing_is_verified(self):
+        it = cs.make_item(4, "kocher", None, (0, 0, 10, 10), FRAME, None, None, NAMES)
+        self.assertEqual((it["status"], it["instrument_id"], it["best_guess"]), ("UNVERIFIED", None, "kocher"))
+
+
+def outline(w: float, h: float, x: float = 0.0, y: float = 0.0) -> list:
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+
+
+class Overlap(unittest.TestCase):
+    """The overlapping-cluster warning against an enrolled single tool's norm."""
+
+    def setUp(self):
+        # A thin tool, enrolled from four views: about 40 x 250 px, fairly solid.
+        self.norm = cs.shape_norm([cs.shape_of(outline(40, 250)), cs.shape_of(outline(42, 248)),
+                                   cs.shape_of(outline(38, 252)), None])
+
+    def test_area_and_solidity_of_an_outline(self):
+        self.assertEqual(cs.shape_of(outline(10, 20)), {"area": 200.0, "solidity": 1.0})
+        # An L: 3/4 of its hull's area... less, as the hull cuts the corner.
+        ell = [(0, 0), (20, 0), (20, 10), (10, 10), (10, 20), (0, 20)]
+        self.assertEqual(cs.shape_of(ell)["area"], 300.0)
+        self.assertAlmostEqual(cs.shape_of(ell)["solidity"], 300 / 350, places=3)
+        self.assertIsNone(cs.shape_of([(0, 0), (1, 1)]))
+        self.assertEqual((self.norm["area"], self.norm["samples"]), (10000.0, 3))
+
+    def test_one_tool_is_not_a_pile(self):
+        self.assertIsNone(cs.overlap_suspected(cs.shape_of(outline(41, 251)), self.norm))
+        self.assertIsNone(cs.overlap_suspected(cs.shape_of(outline(50, 260)), self.norm))  # a little larger, turned
+
+    def test_two_tools_side_by_side_in_one_mask_is_a_pile(self):
+        reason = cs.overlap_suspected(cs.shape_of(outline(85, 250)), self.norm)
+        self.assertIn("2.1x the area of one", reason)
+
+    def test_two_crossed_tools_is_a_pile(self):
+        # An X of two 40 x 250 bars: less solid than one, about 1.7x its area.
+        cross = [(105, 0), (145, 0), (145, 105), (250, 105), (250, 145), (145, 145), (145, 250), (105, 250),
+                 (105, 145), (0, 145), (0, 105), (105, 105)]
+        shape = cs.shape_of(cross)
+        self.assertLess(shape["solidity"], 0.5)
+        self.assertIsNotNone(cs.overlap_suspected(shape, self.norm))
+        # Crossed, but only 1.2x the area: the outline alone gives it away.
+        small = {"area": 12000.0, "solidity": 0.45}
+        self.assertIn("solid", cs.overlap_suspected(small, {"area": 10000.0, "solidity": 0.9}))
+
+    def test_no_norm_no_guess(self):
+        self.assertIsNone(cs.overlap_suspected(cs.shape_of(outline(400, 400)), None))
+        self.assertIsNone(cs.overlap_suspected(None, self.norm))
+
+
+class LastSeenCallout(unittest.TestCase):
+    """last_seen lookup when a called-out tool is absent."""
+
+    def test_zones_of_the_tray(self):
+        self.assertEqual(cs.tray_zone((10, 10, 50, 50), FRAME), "top-left of the tray")
+        self.assertEqual(cs.tray_zone((575, 425, 50, 50), FRAME), "centre of the tray")
+        self.assertEqual(cs.tray_zone((1100, 420, 50, 50), FRAME), "right side of the tray")
+        self.assertEqual(cs.tray_zone((1150, 850, 50, 50), FRAME), "bottom-right of the tray")
+
+    def test_an_absent_tool_is_said_where_and_when_it_was_last_seen(self):
+        seen = cs.LastSeen()
+        at = 1797845405.0
+        seen.update("kocher", at, (40, 700, 60, 180), FRAME)
+        said = seen.callout("kocher", "Kocher clamp", visible=0)
+        self.assertEqual(said, f"Kocher clamp: not currently visible \u2014 last seen in bottom-left of the tray at {cs.clock(at)}")
+        self.assertRegex(cs.clock(at), r"^\d\d:\d\d:\d\d$")
+        # Moved since: the newest place wins.
+        seen.update("kocher", at + 60, (575, 425, 50, 50), FRAME)
+        self.assertIn("centre of the tray", seen.callout("kocher", "Kocher clamp", 0))
+
+    def test_in_view_or_never_seen(self):
+        seen = cs.LastSeen({"metz": {"timestamp": 1.0, "time": "00:00:01", "tray_zone": "centre of the tray"}})
+        self.assertEqual(seen.callout("metz", "Metzenbaum scissors", 2), "Metzenbaum scissors: 2 in view now")
+        self.assertEqual(seen.callout("adson", "Adson forceps", 0), "Adson forceps: not currently visible \u2014 not seen during this session")
+
+
+class CountSessions(unittest.TestCase):
+    """The session record and the human confirmation gate."""
+
+    def setUp(self):
+        import tempfile
+
+        self.dir = tempfile.TemporaryDirectory()
+        self.store = cs.SessionStore(Path(self.dir.name))
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def locked(self):
+        s = self.store.new("general_laparotomy")
+        cs.record_pre(s, capture([item(1, "kocher"), item(2, "kocher"), item(3, "metz")]))
+        cs.confirm(s, "pre", initials="AB")
+        return s
+
+    def test_nothing_is_locked_or_reconciled_without_a_person(self):
+        s = self.store.new("general_laparotomy")
+        self.assertEqual(s["status"], cs.OPEN)
+        cs.record_pre(s, capture([item(1, "kocher"), item(2, "metz")]))
+        self.assertEqual(s["status"], cs.OPEN)  # counted, not locked
+        cs.confirm(s, "pre", initials="AB/CD")
+        self.assertEqual(s["status"], cs.PRE_LOCKED)
+        self.assertEqual(s["sign_offs"][0]["initials"], "AB/CD")
+        with self.assertRaises(ValueError):
+            cs.record_pre(s, capture([item(1, "kocher")]))  # a locked count is not taken again
+        cs.record_post(s, capture([item(5, "kocher"), item(6, "metz")]))
+        self.assertEqual(s["status"], cs.PRE_LOCKED)  # it matches, and still waits for a person
+        cs.confirm(s, "post", initials="AB/CD")
+        self.assertEqual(s["status"], cs.RECONCILED)
+        self.store.save(s)
+        self.assertEqual(self.store.load(s["session_id"])["status"], cs.RECONCILED)
+
+    def test_a_post_count_needs_a_locked_pre_count(self):
+        s = self.store.new("general_laparotomy")
+        with self.assertRaises(ValueError):
+            cs.record_post(s, capture([item(1, "kocher")]))
+        self.assertIn("no pre-op count", cs.blockers(s, "pre")[0])
+
+    def test_a_discrepancy_blocks_until_recounted_or_noted(self):
+        s = self.locked()
+        attempt = cs.record_post(s, capture([item(7, "kocher"), item(8, "metz")]))
+        self.assertEqual((s["status"], attempt["attempt"], attempt["diff"]["missing"]), (cs.DISCREPANCY, 1, {"kocher": 1}))
+        self.assertTrue(any("discrepancy" in b for b in cs.blockers(s, "post")))
+        with self.assertRaises(ValueError):
+            cs.confirm(s, "post")
+        # Recount: found under a towel, the tray matches again.
+        again = cs.record_post(s, capture([item(7, "kocher"), item(8, "metz"), item(9, "kocher")]))
+        self.assertEqual((s["status"], again["attempt"], cs.blockers(s, "post")), (cs.PRE_LOCKED, 2, []))
+        self.assertEqual(len(s["post_op_attempts"]), 2)
+
+    def test_a_noted_discrepancy_can_be_reconciled(self):
+        s = self.locked()
+        cs.record_post(s, capture([item(7, "kocher"), item(8, "metz")]))
+        sign = cs.confirm(s, "post", initials="AB/CD", note="Kocher sent with specimen; manual count agrees")
+        self.assertEqual((s["status"], sign["note"]), (cs.RECONCILED, "Kocher sent with specimen; manual count agrees"))
+        self.assertEqual(s["post_op_attempts"][-1]["resolution_notes"][-1]["kind"], "note")
+
+    def test_unverified_and_piles_block_the_lock(self):
+        s = self.store.new("general_laparotomy")
+        cs.record_pre(s, capture([item(1, "kocher"), item(2, "metz", status="UNVERIFIED"), item(3, "kocher", overlap="2x")]))
+        problems = cs.blockers(s, "pre")
+        self.assertIn(cs.OVERLAP_MESSAGE, problems)
+        self.assertTrue(any("UNVERIFIED" in p for p in problems))
+        with self.assertRaises(ValueError):
+            cs.confirm(s, "pre")
+        # Overriding the pile is explicit, and kept in the sign-off; the amber one still needs a name.
+        self.assertNotIn(cs.OVERLAP_MESSAGE, cs.blockers(s, "pre", override_overlap=True))
+
+    def test_fixing_an_amber_item_reevaluates_the_diff_without_a_recount(self):
+        s = self.locked()
+        cs.record_post(s, capture([item(7, "kocher"), item(8, "metz"), item(9, "kocher", status="UNVERIFIED")]))
+        self.assertEqual((s["status"], s["post_op_attempts"][-1]["diff"]["missing"]), (cs.DISCREPANCY, {"kocher": 1}))
+        fixed = cs.apply_correction(s, "post", 9, "kocher", "Kocher clamp", source="tap")
+        self.assertEqual((fixed["status"], fixed["instrument_id"], fixed["corrected"]), ("VERIFIED", "kocher", "tap"))
+        d = s["post_op_attempts"][-1]["diff"]
+        self.assertEqual((d["missing"], d["unverified"], d["balanced"], s["status"]), ({}, 0, True, cs.PRE_LOCKED))
+        note = s["post_op_attempts"][-1]["resolution_notes"][-1]
+        self.assertEqual((note["kind"], note["track_id"], note["to"]), ("correction", 9, "kocher"))
+        self.assertIsNone(cs.apply_correction(s, "post", 99, "kocher", "Kocher clamp"))  # no such item
+        # A locked pre-op count is not changed by a correction.
+        self.assertIsNone(cs.apply_correction(s, "pre", 1, "metz", "Metzenbaum scissors"))
+
+    def test_the_store_finds_sessions_and_refuses_odd_ids(self):
+        a = self.store.new("demo_utensils", now=1797845400.0)
+        b = self.store.new("demo_utensils", now=1797845400.0)  # same second: its own id
+        self.assertNotEqual(a["session_id"], b["session_id"])
+        self.assertEqual(self.store.latest(kit="demo_utensils")["session_id"], b["session_id"])
+        self.assertIsNone(self.store.latest(kit="demo_utensils", statuses=(cs.RECONCILED,)))
+        for bad in ("../etc/passwd", "", "a/b"):
+            with self.assertRaises(ValueError):
+                self.store.path(bad)
+        with self.assertRaises(KeyError):
+            self.store.load("nope")
+
+    def test_the_summary_says_what_to_check(self):
+        s = self.locked()
+        cs.record_post(s, capture([item(7, "kocher"), item(8, "metz"), item(9, "adson")]))
+        lines = cs.summary_lines(s, "post", NAMES)
+        self.assertTrue(lines[0].startswith("POST-OP scan 1: DISCREPANCY"))
+        self.assertIn("  MISSING 1 \u00d7 Kocher clamp", lines)
+        self.assertIn("  EXTRA 1 \u00d7 Adson forceps", lines)
+
+    def test_the_session_file_keeps_the_shape_rust_reads(self):
+        """tests/fixtures/count_session.json is what rs/src/count.rs reads
+        (cargo test): a session made here has the same keys, all the way down."""
+        import json
+
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        s = self.locked()
+        cs.record_post(s, capture([item(7, "kocher")]))
+        seen = cs.LastSeen()
+        seen.update("kocher", 1.0, (0, 0, 5, 5), FRAME)
+        s["last_seen"] = seen.map
+        self.assertEqual(set(s), set(fixture))
+        self.assertEqual(set(s["pre_op"]), set(fixture["pre_op"]))
+        self.assertEqual(set(s["pre_op"]["items"][0]), set(fixture["pre_op"]["items"][0]))
+        self.assertEqual(set(s["post_op_attempts"][0]), set(fixture["post_op_attempts"][0]))
+        self.assertEqual(set(s["post_op_attempts"][0]["diff"]), set(fixture["post_op_attempts"][0]["diff"]))
+        self.assertEqual(set(s["sign_offs"][0]), set(fixture["sign_offs"][0]))
+        self.assertEqual(set(s["last_seen"]["kocher"]), set(fixture["last_seen"]["kocher_clamp"]))
+        self.assertIn(fixture["status"], cs.STATUSES)
+
+
+@needs_cv
+class CountPictures(unittest.TestCase):
+    def test_a_mask_outline_matches_the_polygon_shape(self):
+        mask = np.zeros((300, 300), np.uint8)
+        cv2.rectangle(mask, (50, 20), (89, 269), 255, -1)
+        shape = ins.mask_shape(mask)
+        self.assertAlmostEqual(shape["area"], 39 * 249, delta=60)
+        self.assertGreater(shape["solidity"], 0.98)
+
+    def test_the_viewer_draws_roles_and_the_ghost_panel(self):
+        frame = np.zeros((480, 640, 3), np.uint8)
+        message = {"boxes": [{"x": 10, "y": 300, "w": 50, "h": 100, "label": cs.OVERLAP_MESSAGE, "role": "overlap"},
+                             {"x": 200, "y": 300, "w": 50, "h": 100, "label": "Kocher clamp", "role": "matched"}],
+                   "hud": {"count": 2, "tray_clear": True, "reconcile": "POST-OP SCAN 1: 1 MISSING", "notice": cs.HANDS_MESSAGE}}
+        ghost = {"name": "Kocher clamp", "n": 1, "image": np.full((200, 60, 3), 200, np.uint8)}
+        out = t.draw_viewer(frame, message, [ghost])
+        self.assertEqual(out.shape, (480, 640 + 260, 3))  # the panel beside the picture
+        self.assertTrue((out[350, 10] == t.RED).all())  # the pile's edge is red (below the HUD)
+        self.assertTrue((out[350, 200] == t.GREEN).all())
+        self.assertEqual(t.hud_lines(message["hud"])[1:], ["POST-OP SCAN 1: 1 MISSING", cs.HANDS_MESSAGE])
+        self.assertEqual(t.ascii_text("A \u2014 B \u00d7 2"), "A - B x 2")
+
+
+class Cap:
+    """A camera that gives `good` pictures and then none."""
+
+    def __init__(self, good):
+        self.good = good
+
+    def isOpened(self):
+        return True
+
+    def get(self, _):
+        return 30.0
+
+    def read(self):
+        import time
+
+        time.sleep(0.01)
+        self.good -= 1
+        return (True, np.zeros((480, 640, 3), np.uint8)) if self.good >= 0 else (False, None)
+
+    def release(self):
+        pass
+
+
+@needs_cv
+class Safety(unittest.TestCase):
+    """What must never pass for a good count, and what must stay private."""
+
+    def setUp(self):
+        import tempfile
+
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.tr = t.Tracker(t.Settings())
+        self.tr.store = cs.SessionStore(self.root / "counts")
+        self.tr.say = lambda *a, **k: None
+        self.tr.send_overlay = lambda *a, **k: None
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def tools(self, n):
+        return [t.Detection("tool", (i * 30.0, 100.0, 20.0, 300.0), 0.9, None, "kocher") for i in range(n)]
+
+    def test_a_full_tray_is_counted_whole(self):
+        self.tr.instruments = ["kocher"]
+        for n in (9, 10, 40):
+            found, _, _ = self.tr.count(self.tools(n), (0, 0, 1920, 1080), True)
+            self.assertEqual(len(found), n)
+
+    def test_more_than_can_be_counted_is_refused(self):
+        self.tr.instruments = ["kocher"]
+        self.tr.aggregator = agg = cs.Aggregator()
+        self.tr.count(self.tools(61), (0, 0, 1920, 1080), True)
+        self.assertTrue(agg.done.is_set())
+        self.assertIsNone(agg.result)
+        self.assertIn("too many", agg.error)
+
+    def test_a_dead_camera_gives_no_old_picture(self):
+        import time
+
+        real, stale = t.open_capture, t.CameraFeed.STALE_S
+        t.open_capture, t.CameraFeed.STALE_S = (lambda source: Cap(3)), 0.2
+        try:
+            feed = t.CameraFeed("/dev/video9")
+            self.assertEqual(feed.grab((0, 0, 640, 480)).shape, (480, 640, 3))
+            time.sleep(0.4)
+            with self.assertRaises(t.CameraLost):
+                feed.grab((0, 0, 640, 480))
+            feed.close()
+        finally:
+            t.open_capture, t.CameraFeed.STALE_S = real, stale
+        self.tr.aggregator = agg = cs.Aggregator()
+        self.tr.lose_camera()
+        self.assertIn("camera", agg.error)
+        self.assertFalse(self.tr.count_snapshot()["ok"])
+
+    def test_the_screen_never_stands_in_for_a_camera(self):
+        grabbed = []
+        real, t.grab_screen = t.grab_screen, grabbed.append
+        try:
+            self.tr.source = "/dev/video9"  # and no feed: it could not be opened
+            with self.assertRaises(t.CameraLost):
+                self.tr.grab((0, 0, 640, 480))
+            self.tr.model, self.tr.active, self.tr.source = object(), True, "/dev/video0"
+            self.tr.ready.set()
+
+            def closed(source):
+                raise RuntimeError("cannot open")
+
+            opened, t.open_capture = t.open_capture, closed
+            try:
+                reply = self.tr.track(["pen"], "/dev/video9", resolve=False)
+            finally:
+                t.open_capture = opened
+                t.LOCAL_ONLY.clear()
+            self.assertEqual((reply["ok"], self.tr.active, self.tr.source), (False, False, "/dev/video0"))
+        finally:
+            t.grab_screen = real
+        self.assertEqual(grabbed, [])
+
+    def test_old_verdicts_do_not_pass_to_new_track_numbers(self):
+        class Registry:
+            data = {"instruments": {}}
+
+        v = t.Verifier(Registry(), t.Settings(), embedder=object())
+        v.results[1] = {"status": "VERIFIED", "instrument_id": "kocher"}
+        started, go = threading.Event(), threading.Event()
+
+        def slow(job):
+            started.set()
+            go.wait(5)
+            return {"status": "VERIFIED", "instrument_id": "kocher"}
+
+        v.run_job = slow
+        done = threading.Event()
+        self.assertTrue(v.submit({"kind": "verify", "track_id": 2, "done": done}))
+        started.wait(5)
+        v.start_over()  # while a job for the old number 2 still runs
+        go.set()
+        self.assertTrue(done.wait(5))
+        self.assertEqual(v.results, {})
+
+    def test_settings_that_cannot_be_read_send_nothing_and_sign_nothing(self):
+        path = self.root / "listener.toml"
+        for text in ("tracker_ask_model = false\nbroken = [", 'tracker_ask_model = "false"'):
+            path.write_text(text)
+            self.assertFalse(t.load_settings(path).ask_model)
+        for text in ("broken = [", 'count_signoff = "duel"'):
+            path.write_text(text)
+            with self.assertRaises(ValueError):
+                t.signoff_rule(path)
+        path.write_text('count_signoff = "dual"')
+        self.assertEqual(t.signoff_rule(path), "dual")
+
+    def test_camera_passwords_are_not_shown(self):
+        self.assertEqual(t.safe_source("rtsp://nurse:p%40ss@10.0.0.5:554/tray?token=abc"), "rtsp://10.0.0.5:554/tray")
+        self.assertEqual(t.safe_source("/dev/video0"), "/dev/video0")
+
+    def pre(self, **kw):
+        s = self.tr.store.new("general_laparotomy", **kw)
+        cs.record_pre(s, capture([item(1, "kocher"), item(2, "metz")]))
+        self.tr.store.save(s)
+        return s
+
+    def confirm(self, s, **kw):
+        rule, t.signoff_rule = t.signoff_rule, lambda: "dual"
+        try:
+            return self.tr.count_confirm({"session": s["session_id"], "phase": "pre", "initials": "AB/CD",
+                                          "seen": cs.capture_digest(s["pre_op"]), **kw})
+        finally:
+            t.signoff_rule = rule
+
+    def test_the_daemon_itself_asks_for_the_initials(self):
+        s = self.pre()
+        for initials in ("", "AB", "AB/ab", "A1/CD"):
+            self.assertFalse(self.confirm(s, initials=initials)["ok"], initials)
+        self.assertEqual(self.confirm(s)["status"], cs.PRE_LOCKED)
+
+    def test_only_the_count_that_was_shown_is_confirmed(self):
+        s = self.pre()
+        shown = cs.capture_digest(s["pre_op"])
+        again = self.tr.store.load(s["session_id"])
+        cs.record_pre(again, capture([item(1, "kocher")]))  # a recount, while the question is on screen
+        self.tr.store.save(again)
+        reply = self.confirm(s, seen=shown)
+        self.assertIn("changed after it was shown", reply["error"])
+        self.assertFalse(self.confirm(s, seen="")["ok"])
+        self.assertEqual(self.tr.store.load(s["session_id"])["status"], cs.OPEN)
+
+    def test_a_signed_count_changed_later_is_noticed(self):
+        s = self.pre()
+        self.confirm(s)
+        s = self.tr.store.load(s["session_id"])
+        cs.check_signed(s)
+        s["pre_op"]["counts"]["kocher"] = 0
+        with self.assertRaises(ValueError):
+            cs.record_post(s, capture([item(5, "metz")]))
+
+    def test_an_old_session_is_not_taken_for_this_case(self):
+        import time
+
+        self.pre(now=time.time() - 3 * 86400)
+        self.assertIsNone(self.tr.store.latest(max_age_s=cs.SESSION_MAX_AGE_S))
+        new = self.pre()
+        self.assertEqual(self.tr.store.latest(max_age_s=cs.SESSION_MAX_AGE_S)["session_id"], new["session_id"])
+
+    def test_last_seen_does_not_cross_from_one_case_to_the_next(self):
+        self.tr.last_seen.update("kocher", 100.0, (0, 0, 5, 5), FRAME)
+        self.tr.last_seen.update("metz", 200.0, (0, 0, 5, 5), FRAME)
+        self.tr.last_seen_in({"session_id": "S2", "last_seen": {}}, since=150.0)
+        self.assertEqual(set(self.tr.last_seen.map), {"metz"})
+
+    @unittest.skipIf(t.IS_WINDOWS, "POSIX permissions")
+    def test_records_are_for_their_owner_only(self):
+        import os
+
+        s = self.pre()
+        path = self.tr.store.path(s["session_id"])
+        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+        old = self.root / "old"
+        old.mkdir()
+        (old / "x.log").write_text("x")
+        (old / "x.log").chmod(0o644)
+        umask = os.umask(0o022)
+        try:
+            t.lock_down(old)
+        finally:
+            os.umask(umask)
+        self.assertEqual(((old / "x.log").stat().st_mode & 0o777, old.stat().st_mode & 0o777), (0o600, 0o700))
+
+    def test_ten_tools_then_nine_from_picture_to_sign_off(self):
+        """The whole count, all but the detector and DINOv2: ten tools are
+        locked, one goes, and the closing count says which."""
+        import time
+
+        class Checker:
+            """Tier B that knows every tool for a Kocher."""
+
+            def embed(self, images):
+                return np.stack([np.ones(4, np.float32) / 2 for _ in images])
+
+        tr = self.tr
+        tr.registry = ins.Registry(self.root / "instruments")
+        kocher = tr.registry.add_instrument("Kocher clamp")["instrument_id"]
+        tr.registry.append_prototype(kocher, np.ones(4), np.ones(4))
+        tr.verifier = t.Verifier(tr.registry, tr.settings, embedder=Checker())
+        tr.model, tr.active, tr.instruments = object(), True, [kocher]
+        tr.started = time.monotonic() - 60
+        tr.ready.set()
+        tr.ensure_kit_tracking = lambda kit, source: None
+        region, image = (0.0, 0.0, 1280.0, 480.0), np.full((480, 1280, 3), 90, np.uint8)
+        there, running = list(range(10)), threading.Event()
+        running.set()
+
+        def loop():
+            while running.is_set():
+                found = []
+                for i in list(there):
+                    x = 20.0 + i * 120
+                    outline = np.array([[x, 100], [x + 40, 100], [x + 25, 400], [x + 15, 400]])
+                    found.append(t.Detection("Kocher clamp", (x, 100.0, 40.0, 300.0), 0.9, None, kocher, outline))
+                tr.last_frame = (image, region)
+                tr.count(found, region, True)
+                time.sleep(0.03)
+
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+        rule, t.signoff_rule = t.signoff_rule, lambda: "dual"
+        try:
+            time.sleep(1.8)
+            pre = tr.count_phase({"phase": "pre"})
+            self.assertEqual((pre.get("error"), pre.get("total"), pre.get("blockers")), (None, 10, []))
+            sign = {"session": pre["session_id"], "initials": "AB/CD"}
+            self.assertEqual(tr.count_confirm({**sign, "phase": "pre", "seen": pre["seen"]})["status"], cs.PRE_LOCKED)
+            there.remove(4)
+            time.sleep(1.8)
+            post = tr.count_phase({"phase": "post"})
+            self.assertEqual((post["total"], post["diff"]["missing"], post["status"]), (9, {"Kocher clamp": 1}, cs.DISCREPANCY))
+            self.assertFalse(tr.count_confirm({**sign, "phase": "post", "seen": post["seen"]})["ok"])
+            there.append(4)
+            time.sleep(1.8)
+            again = tr.count_phase({"phase": "recount"})
+            self.assertEqual((again["total"], again["diff"]["balanced"], again["blockers"]), (10, True, []))
+            self.assertFalse(tr.count_confirm({**sign, "phase": "post", "seen": post["seen"]})["ok"])  # the earlier scan
+            self.assertEqual(tr.count_confirm({**sign, "phase": "post", "seen": again["seen"]})["status"], cs.RECONCILED)
+        finally:
+            t.signoff_rule = rule
+            running.clear()
+            thread.join(5)
+        session = tr.store.load(pre["session_id"])
+        self.assertTrue(all((tr.store.root / it["thumbnail"]).is_file() for it in session["pre_op"]["items"]))
+
+    def test_a_silent_client_holds_up_no_one_and_junk_is_refused(self):
+        import json
+        import socket
+
+        work, leave = threading.Lock(), threading.Event()
+
+        def ask(line):
+            a, b = socket.socketpair()
+            threading.Thread(target=t.handle, args=(b, self.tr, work, leave), daemon=True).start()
+            if line is None:
+                return a
+            with a:
+                a.settimeout(5)
+                a.sendall(line)
+                return json.loads(a.makefile().readline())
+
+        silent = ask(None)
+        with work:  # a count is being taken
+            self.assertTrue(ask(b'{"cmd": "status"}\n')["ok"])
+            self.assertTrue(ask(b'{"cmd": "stop"}\n')["ok"])
+        for junk in (b"[]\n", b"nonsense\n", b"x" * (t.MAX_REQUEST + 1)):
+            self.assertFalse(ask(junk)["ok"])
+        silent.close()
+        self.assertFalse(leave.is_set())
+        self.assertTrue(ask(b'{"cmd": "quit"}\n')["ok"])
+        self.assertTrue(leave.wait(2))
 
 
 if __name__ == "__main__":

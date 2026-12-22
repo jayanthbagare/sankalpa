@@ -109,6 +109,9 @@ tracker_aruco_marker_mm = 40.0
 
 # Camera mode never sends pictures anywhere. Also keep this off for the screen mode.
 tracker_ask_model = false
+
+# Two people's initials on every count, when your facility uses dual sign-off.
+count_signoff = "dual"
 ```
 
 To find the camera: run `ls /dev/video*`, then try `sankalpa track --source /dev/video0 pen` with a pen in view. A
@@ -310,6 +313,53 @@ Use this together with, never instead of, your standard count.
 Say **"Sankalpa, clear focus"** (or "show all", "reset view", "stop tracking"). The boxes and status bar disappear,
 and the camera is switched off.
 
+### 6.5 Pre-op and post-op count sessions
+
+A count session keeps the opening (pre-op) count of a tray and compares every closing (post-op) scan with it. It is an
+**assistive count verification aid**. Your mandatory manual counts are still done and recorded as your procedure
+requires. Sankalpa never locks or reconciles a count by itself: a person confirms each step at the workstation.
+
+**Opening count**
+
+1. Lay the kit's instruments out, separated, with all hands away. Wait for `TRAY CLEAR`.
+2. Say **"Sankalpa, lock pre-op count."** (At the workstation: `sankalpa count --phase pre`.) Sankalpa watches the
+   tray for about 2 seconds, checks every instrument, and saves a picture of the tray and of each instrument.
+   - **"Hands detected — clear tray to count"**: nothing was counted. Hands away, then say it again.
+   - A **red box "OVERLAPPING TOOLS — PLEASE SEPARATE"**: something looks like several instruments lying on each
+     other. Separate them and say **"Sankalpa, recount."** (The workstation can override with
+     `--override-overlap` if it really is one instrument; the override is recorded.)
+   - An **amber** box is UNVERIFIED. Tap it in the camera window to accept the name it shows, or say
+     **"Sankalpa, fix number 3"** (or "correct number 3 to Metzenbaum"). The count updates at once, without
+     counting the tray again.
+3. When there is nothing red or amber left, a **CONFIRM PRE-OP COUNT** window opens on the workstation, with the count.
+   Compare it with your manual count. If they agree, type the initials (two people's, e.g. `AB/CD`, when your
+   facility uses dual sign-off) and press **Confirm**. Only now is the session **PRE_LOCKED**.
+
+**Closing count**
+
+1. Lay the returned instruments out the same way. Hands away.
+2. Say **"Sankalpa, verify post-op count."** (`sankalpa count --phase post`.) The boxes are coloured:
+
+   | Colour | Meaning |
+   | :--- | :--- |
+   | Green | Matches an instrument of the pre-op count |
+   | Magenta, "EXTRA" | More of this instrument than at pre-op |
+   | Amber | UNVERIFIED: name it as above |
+   | Red | Overlapping: separate and recount |
+
+   A **MISSING vs PRE-OP** panel shows, for every missing instrument, its own picture from the opening count and where
+   on the tray it lay.
+3. **Say the missing instrument's name** ("Sankalpa, where is the Kocher?" or "track the Kocher") to hear, for example,
+   *"Kocher clamp: not currently visible — last seen in bottom-left of the tray at 10:42:17."*
+4. Found it? Put it on the tray and say **"Sankalpa, recount."** When the scan matches and the manual count agrees,
+   confirm in the **CONFIRM POST-OP COUNT** window: the session is **RECONCILED**.
+5. Still a **DISCREPANCY**? Follow your facility's discrepancy procedure. The scan cannot be confirmed until it matches,
+   or until the workstation confirms it with a note of how the manual count resolved it:
+   `sankalpa count --recount --note "Kocher found in the bin, manual count agrees" --initials AB/CD`.
+
+**Afterwards**: `sankalpa count --list` lists sessions; `sankalpa count --show` prints the latest one in full (every
+scan, correction, note and sign-off). Sessions and their pictures are kept in `state/counts/`.
+
 ---
 
 ## Part 7 — Correcting a wrong name
@@ -338,6 +388,11 @@ mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understoo
 | "Sankalpa, track the instruments" | Recognise and count every instrument of the active kit |
 | "Sankalpa, track the Metzenbaum" | Find only that instrument (also "track the metz and the Kocher") |
 | "Sankalpa, count the tray" / "tray count" / "take a snapshot" | Check every instrument now and report the count against the expected numbers |
+| "Sankalpa, lock pre-op count" | Take the opening count of the tray, then ask the workstation to confirm it (6.5) |
+| "Sankalpa, verify post-op count" | Take a closing scan and compare it with the opening count (6.5) |
+| "Sankalpa, recount" | Take the last count again (after separating instruments or finding one) |
+| "Sankalpa, where is the Kocher?" | During a count: where an instrument was last seen, if it is not in view now |
+| "Sankalpa, fix number 3" | Accept the name shown on amber box #3 (same as tapping it) |
 | "Sankalpa, correct number 3 to Metzenbaum" | Box #3 is a Metzenbaum; learn from it |
 | "Sankalpa, enroll new instrument called DeBakey forceps" | Start teaching a new instrument (Part 4) |
 | "Sankalpa, clear focus" / "remove focus" / "show all" / "reset view" | Stop, clear everything from the screen, start the count over |
@@ -364,6 +419,9 @@ mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understoo
 | Two boxes on one instrument | The instrument is partly hidden, or glare splits it | Re-position it; report it if it persists |
 | Count changes while nobody touches the tray | Items at the edge of view, moving shadows, flickering light | Keep everything well inside the view; steady the lighting |
 | Stays on `HANDS IN FRAME` | A glove, sleeve or arm is at the edge of the view | Move fully out of the camera's view |
+| "CAMERA LOST", a black camera window | The camera gave no new picture (cable, power, network) | Check it; Sankalpa opens it again by itself. A count being taken is given up: count again |
+| "no pre-op count was locked in the last 24 hours" | The newest locked count is older, so probably another case's | Check the date it names; only if it is this case's, add `--session ID` |
+| "the count changed after it was shown to you" | A recount or correction came while the question was open | Count again and confirm that one |
 | Tracking stopped by itself | `tracker_timeout_s` was reached | Raise it (Part 2.3); say "track the instruments" again |
 | The first count of the day is slow | The checker is loading its model | Run `sankalpa track --warm` at the start of the day |
 
@@ -423,12 +481,27 @@ These reports are how the trial is evaluated and how the settings get tuned.
 
 ## Part 11 — Privacy and data
 
-- In camera mode, **pictures never leave the workstation**. Sankalpa ignores any setting that would send them out, so
-  it cannot send them even if misconfigured.
-- Speech is turned into text on the workstation itself.
+- In camera mode, the tracker's **pictures never leave the workstation**, whatever the settings say.
+- Other requests ("open …", a question) send a picture of the **screen** to a cloud model. Because the camera window
+  shows the tray, Sankalpa refuses them while the camera is on: say "clear focus" first. Do not start the camera while
+  such a request is still running, and keep patient data off the screen when you make one.
+- Speech is turned into text on the workstation itself. What is said without the wake word is not written to the log.
+- "Start object detection" opens a separate camera window for everyday objects. It does not know the instruments and
+  is **not part of the count**; Sankalpa does not pass questions about the tray to it. While it is open, requests that
+  would send the screen to the cloud are refused, as in camera mode: say "stop object detection" first.
+- Answers are spoken aloud. Set `speak_answers = false` in `config/listener.toml` where that is not wanted.
 - The instrument library stores **pictures of instruments only**. Keep patients, faces, screens with patient data and
   paperwork **out of the camera's view**, so that no such picture is stored when an instrument is taught or corrected.
 - The camera is on only while Sankalpa is tracking, and is switched off by "clear focus" or "stop tracking".
+- Count sessions keep a picture of the tray and of each instrument for every count, in `state/counts/` on the
+  workstation, with the initials and notes entered. Keep them, archive them or delete them according to your
+  facility's records policy; Sankalpa never deletes them by itself.
+- Everything in `state/` can be read only by the workstation account that runs Sankalpa. Anyone using that account can
+  read and change it, so give the workstation its own account with a password, **encrypt its disk**, and encrypt
+  backups.
+- A sign-off keeps a checksum of the count that was confirmed. If the locked pre-op count is changed afterwards, the
+  closing count is refused. This finds accidents and simple edits; it is not a digital signature.
+- Initials are typed, not checked against a login: they do not prove who confirmed.
 
 ---
 
@@ -465,7 +538,15 @@ Print this page and keep it by the workstation.
 - **Amber `UNVERIFIED` / `VERIFY` = not identified: check by eye**
 - Dim outline = leaving view, not counted
 
-**Fix a name**: "Sankalpa, **correct number 3 to** Metzenbaum"
+**Count sessions** (aid beside the manual count, see 6.5)
+1. Hands out → "**Sankalpa, lock pre-op count**" → compare with manual count → initials → **Confirm**
+2. Closing: "**Sankalpa, verify post-op count**"
+3. Green = matched · Magenta EXTRA · Amber = name it · **Red = overlapping: separate, "recount"**
+4. Missing? Look at the **MISSING vs PRE-OP** picture; "**Sankalpa, where is the** <name>?"
+5. Found → "**Sankalpa, recount**" → manual count agrees → initials → **Confirm** (RECONCILED)
+6. Still different → **your discrepancy procedure**. Nothing is final until a person confirms it.
+
+**Fix a name**: "Sankalpa, **correct number 3 to** Metzenbaum" (amber box: tap it, or "**fix number 3**")
 
 **Teach a new instrument** (alone on the mat, hands away, turn/flip between views):
 `sankalpa enroll --name "Name" --alias "a,b" --expected N --kit <kit>`

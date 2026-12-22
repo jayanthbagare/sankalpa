@@ -329,7 +329,10 @@ class HandDetector:
             )
         self.task_model_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            urllib.request.urlretrieve(self.task_model_url, str(self.task_model_path))
+            # Under another name until complete: half a download would be taken for the model ever after.
+            partial = self.task_model_path.with_suffix(".part")
+            urllib.request.urlretrieve(self.task_model_url, str(partial))
+            partial.replace(self.task_model_path)
         except Exception as exc:
             raise HandDetectorError(
                 f"Could not download hand_landmarker.task from {self.task_model_url}: {exc}"

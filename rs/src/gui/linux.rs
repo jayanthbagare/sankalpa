@@ -11,7 +11,8 @@ use gtk4::prelude::*;
 use gtk4::{cairo, gdk, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use super::{Drawing, Hud, TrackBox, INK, TRACKS_STALE_S};
+use super::{role_rgb, ConfirmSpec, Drawing, Ghost, Hud, TrackBox, INK, TRACKS_STALE_S};
+use crate::count::SignOff;
 
 fn app() -> gtk4::Application {
     gtk4::Application::builder().flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build()
@@ -156,14 +157,19 @@ pub fn toast(title: &str, seconds: f64, opacity: f64, text: &str) -> i32 {
     i32::from(app.run_with_args::<&str>(&[]).get())
 }
 
-/// The brain's question, on top of everything. Enter or Y allows, Esc or N
-/// denies, and so does no answer in `seconds`. 0 only for allow.
-pub fn confirm(question: &str, seconds: f64) -> i32 {
-    let question = question.to_string();
+/// A question, on top of everything (the brain's Allow / Deny, a tray
+/// count's confirmation). Enter allows, Esc denies, and so does no answer
+/// in `seconds`. Some(initials typed, maybe "") only when allowed; with an
+/// initials field, Allow needs initials that pass the sign-off rule.
+pub fn confirm(spec: &ConfirmSpec) -> Option<String> {
+    let spec = spec.clone();
+    let question = spec.question.clone();
+    let seconds = spec.seconds;
     let allowed = Rc::new(Cell::new(false));
+    let typed = Rc::new(RefCell::new(String::new()));
     let app = app();
     app.connect_activate({
-        let allowed = allowed.clone();
+        let (allowed, typed) = (allowed.clone(), typed.clone());
         move |app| {
             style(
                 "window.sankalpa-confirm-window { background: none; background-color: transparent; }
@@ -171,7 +177,9 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
                    border-radius: 18px; padding: 28px 36px; box-shadow: 0 18px 48px rgba(0,0,0,0.5); }
                  label.sankalpa-confirm-title { color: rgb(255,115,13); font-size: 14px; font-weight: 700; letter-spacing: 2px; }
                  label.sankalpa-confirm-body { color: #f2f2f2; font-size: 20px; font-weight: 600; }
-                 label.sankalpa-confirm-hint { color: rgba(242,242,242,0.7); font-size: 13px; }",
+                 label.sankalpa-confirm-hint { color: rgba(242,242,242,0.7); font-size: 13px; }
+                 label.sankalpa-confirm-error { color: rgb(255,191,0); font-size: 14px; font-weight: 600; }
+                 entry.sankalpa-confirm-initials { font-size: 20px; min-height: 40px; }",
             );
             let win = layer_window(app, "sankalpa-confirm", KeyboardMode::Exclusive);
             win.add_css_class("sankalpa-confirm-window");
@@ -179,13 +187,13 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
             card.add_css_class("sankalpa-confirm");
             card.set_halign(gtk4::Align::Center);
             card.set_valign(gtk4::Align::Center);
-            let title = gtk4::Label::new(Some("SANKALPA WANTS TO"));
+            let title = gtk4::Label::new(Some(&spec.title));
             title.add_css_class("sankalpa-confirm-title");
             card.append(&title);
             let body = gtk4::Label::new(Some(&question));
             body.add_css_class("sankalpa-confirm-body");
             body.set_wrap(true);
-            body.set_max_width_chars(46);
+            body.set_max_width_chars(if question.len() > 200 { 64 } else { 46 });
             body.set_justify(gtk4::Justification::Center);
             card.append(&body);
             let hint = gtk4::Label::new(None);
@@ -194,10 +202,26 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
             let typing_hint = gtk4::Label::new(None);
             typing_hint.add_css_class("sankalpa-confirm-hint");
             card.append(&typing_hint);
+            // A count's sign-off: the confirming staff's initials.
+            let entry = spec.initials.map(|rule| {
+                let entry = gtk4::Entry::new();
+                entry.add_css_class("sankalpa-confirm-initials");
+                entry.set_placeholder_text(Some(match rule {
+                    SignOff::Dual => "Two people's initials, e.g. AB/CD",
+                    SignOff::Single => "Your initials, e.g. AB",
+                    SignOff::Optional => "Initials (optional), e.g. AB/CD",
+                }));
+                entry.set_max_length(24);
+                card.append(&entry);
+                (entry, rule)
+            });
+            let error = gtk4::Label::new(None);
+            error.add_css_class("sankalpa-confirm-error");
+            card.append(&error);
             let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
             buttons.set_halign(gtk4::Align::Center);
-            let deny = gtk4::Button::with_label("Deny (Esc)");
-            let allow = gtk4::Button::with_label("Allow (Enter)");
+            let deny = gtk4::Button::with_label(&format!("{} (Esc)", spec.deny));
+            let allow = gtk4::Button::with_label(&format!("{} (Enter)", spec.allow));
             allow.add_css_class("suggested-action");
             buttons.append(&deny);
             buttons.append(&allow);
@@ -205,8 +229,20 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
             win.set_child(Some(&card));
 
             let answer = {
-                let (allowed, app) = (allowed.clone(), app.clone());
+                let (allowed, typed, app, entry, error) = (allowed.clone(), typed.clone(), app.clone(), entry.clone(), error.clone());
                 move |yes: bool, how: &str| {
+                    if yes {
+                        if let Some((entry, rule)) = &entry {
+                            match crate::count::parse_initials(&entry.text(), *rule) {
+                                Ok(initials) => *typed.borrow_mut() = initials,
+                                Err(why) => {
+                                    error.set_text(&why);
+                                    entry.grab_focus();
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     // In the listener's journal and the request log: who said what.
                     eprintln!("confirm: {} ({how})", if yes { "allowed" } else { "denied" });
                     allowed.set(yes);
@@ -251,7 +287,19 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
                 }
             });
             win.add_controller(keys);
+            if let Some((entry, _)) = &entry {
+                // Enter in the initials field answers too, after the same short wait.
+                let (answer, quiet_since) = (answer.clone(), quiet_since.clone());
+                entry.connect_activate(move |_| {
+                    if quiet_since.get().elapsed() >= Duration::from_millis(1500) {
+                        answer(true, "Enter");
+                    }
+                });
+            }
             win.present();
+            if let Some((entry, _)) = &entry {
+                entry.grab_focus();
+            }
             let started = Instant::now();
             glib::timeout_add_local(Duration::from_millis(200), move || {
                 let left = seconds - started.elapsed().as_secs_f64();
@@ -265,11 +313,8 @@ pub fn confirm(question: &str, seconds: f64) -> i32 {
         }
     });
     app.run_with_args::<&str>(&[]);
-    if allowed.get() {
-        0
-    } else {
-        1
-    }
+    let initials = typed.borrow().clone();
+    allowed.get().then_some(initials)
 }
 
 struct Ink {
@@ -367,6 +412,38 @@ const TAG_H: i32 = 22;
 /// One frame widget and one name tag for each tracked box. Moving a widget
 /// repaints only it; and the tag sits above the frame, never over the
 /// thing, which the tracker itself is looking at.
+/// The missing instruments' panel, top right: each one's thumbnail from the
+/// pre-op tray picture (a ghost of what to look for) and its name.
+fn place_missing(fixed: &gtk4::Fixed, panel: &gtk4::Box, shown: &mut Vec<Ghost>, ink: &Ink, width: f64) {
+    let missing = ink.hud.as_ref().map(|h| h.missing.clone()).unwrap_or_default();
+    if missing != *shown {
+        while let Some(child) = panel.first_child() {
+            panel.remove(&child);
+        }
+        if !missing.is_empty() {
+            let head = gtk4::Label::new(Some("MISSING vs PRE-OP"));
+            head.add_css_class("missing-head");
+            panel.append(&head);
+        }
+        for g in &missing {
+            if !g.thumb.is_empty() && std::path::Path::new(&g.thumb).is_file() {
+                let picture = gtk4::Picture::for_filename(&g.thumb);
+                picture.set_can_shrink(true);
+                picture.set_content_fit(gtk4::ContentFit::Contain);
+                picture.set_size_request(220, 110);
+                picture.add_css_class("ghost");
+                panel.append(&picture);
+            }
+            let name = gtk4::Label::new(Some(&format!("{} × {}", g.n, g.name)));
+            name.add_css_class("missing-name");
+            panel.append(&name);
+        }
+        *shown = missing;
+    }
+    panel.set_visible(!shown.is_empty());
+    fixed.move_(panel, (width - 280.0).max(0.0), 24.0);
+}
+
 fn place_tracks(fixed: &gtk4::Fixed, frames: &mut Vec<(gtk4::Box, gtk4::Label)>, hud: &gtk4::Label, ink: &Ink) {
     // The tally, top left: what is counted, and whether hands are in the tray.
     match &ink.hud {
@@ -406,8 +483,17 @@ fn place_tracks(fixed: &gtk4::Fixed, frames: &mut Vec<(gtk4::Box, gtk4::Label)>,
         let h = (b.h.round() as i32).max(8);
         frame.set_size_request((b.w.round() as i32).max(8), h);
         fixed.move_(frame, x, y);
-        // Amber when the name needs checking; faded when the box is only kept for looks.
-        for (class, on) in [("verify", b.verify), ("stale", !b.fresh)] {
+        // Amber when the name needs checking; faded when the box is only kept
+        // for looks; during a count, the colour of its role.
+        let role = |r: &str| b.role == r;
+        for (class, on) in [
+            ("verify", b.verify && b.role.is_empty()),
+            ("stale", !b.fresh),
+            ("role-matched", role("matched")),
+            ("role-extra", role("extra")),
+            ("role-unverified", role("unverified")),
+            ("role-overlap", role("overlap")),
+        ] {
             for widget in [frame.upcast_ref::<gtk4::Widget>(), tag.upcast_ref()] {
                 if on {
                     widget.add_css_class(class);
@@ -424,6 +510,19 @@ fn place_tracks(fixed: &gtk4::Fixed, frames: &mut Vec<(gtk4::Box, gtk4::Label)>,
         let above = y - f64::from(TAG_H) - 6.0;
         fixed.move_(tag, x, if above >= 0.0 { above } else { y + f64::from(h) + 6.0 });
     }
+}
+
+/// The count's box colours (super::role_rgb), as CSS classes.
+fn role_css() -> String {
+    ["matched", "extra", "unverified", "overlap"]
+        .iter()
+        .filter_map(|r| role_rgb(r).map(|(red, g, b)| (r, red, g, b)))
+        .map(|(r, red, g, b)| {
+            format!(
+                "\n .track.role-{r} {{ border-color: rgb({red},{g},{b}); }} .track-tag.role-{r} {{ background-color: rgb({red},{g},{b}); }}"
+            )
+        })
+        .collect()
 }
 
 /// The drawing overlay: JSON drawings on standard input, one per line,
@@ -444,7 +543,7 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
     let incoming = Rc::new(incoming);
     let app = app();
     app.connect_activate(move |app| {
-        style(
+        style(&(String::from(
             "window.sankalpa-overlay { background: none; background-color: transparent; }
              .track { border: 3px solid rgb(255,115,13); border-radius: 3px;
                box-shadow: 0 0 0 1px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(0,0,0,0.55); }
@@ -455,8 +554,12 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
              .tracker-hud { background-color: rgba(13,18,26,0.88); color: #f2f2f2; font: bold 14pt Sans;
                padding: 6px 14px; border: 2px solid rgb(255,115,13); border-radius: 6px; letter-spacing: 1px; }
              .tracker-hud.hud-clear { border-color: rgb(60,200,90); }
-             .tracker-hud.hud-hands { border-color: rgb(255,191,0); }",
-        );
+             .tracker-hud.hud-hands { border-color: rgb(255,191,0); }
+             .missing-panel { background-color: rgba(13,18,26,0.92); border: 2px solid rgb(230,40,40); border-radius: 6px; padding: 10px; }
+             .missing-head { color: rgb(230,40,40); font: bold 13pt Sans; letter-spacing: 1px; }
+             .missing-name { color: #f2f2f2; font: bold 12pt Sans; margin-bottom: 6px; }
+             .ghost { opacity: 0.7; border: 1px solid rgb(230,40,40); }",
+        ) + &role_css()));
         let win = layer_window(app, "sankalpa-overlay", KeyboardMode::None);
         win.add_css_class("sankalpa-overlay");
         for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
@@ -507,6 +610,11 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
         hud.add_css_class("tracker-hud");
         hud.set_visible(false);
         fixed.put(&hud, 24.0, 24.0);
+        let panel = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        panel.add_css_class("missing-panel");
+        panel.set_visible(false);
+        fixed.put(&panel, 24.0, 24.0);
+        let mut shown: Vec<Ghost> = Vec::new();
         let mut demo_shown = false;
         let mut had_shapes = false;
         let (app, incoming) = (app.clone(), incoming.clone());
@@ -550,6 +658,7 @@ pub fn overlay(ttl: f64, demo: bool) -> i32 {
             }
             if moved {
                 place_tracks(&fixed, &mut frames, &hud, &ink);
+                place_missing(&fixed, &panel, &mut shown, &ink, f64::from(area.width()));
             }
             // Fading drawings repaint every tick; tracking boxes are widgets
             // and cost nothing while they stand still.

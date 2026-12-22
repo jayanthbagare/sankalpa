@@ -39,6 +39,9 @@ except ImportError:
 
 try:
     from ultralytics import YOLO, YOLOWorld
+    from ultralytics.utils import events as _ultralytics_events
+
+    _ultralytics_events.enabled = False  # no usage reports about the camera workstation
 except ImportError as exc:  # pragma: no cover - surfaced cleanly at runtime
     YOLO = None  # type: ignore[assignment]
     YOLOWorld = None  # type: ignore[assignment]

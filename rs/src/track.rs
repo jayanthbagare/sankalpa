@@ -10,6 +10,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::count::Phase;
 use crate::instruments::Registry;
 use crate::paths;
 
@@ -30,6 +31,14 @@ pub enum Request {
     Correct(u32, String),
     /// "Count the tray": a verified count now.
     Snapshot,
+    /// "Lock pre-op count", "verify post-op count", "recount": a tray count
+    /// for the session (`sankalpa count`), confirmed by a person afterwards.
+    Count(Phase),
+    /// "Confirm number 3": the amber box #3 is what its tag guesses.
+    Fix(u32),
+    /// "Where is the Kocher?": in view, or where and when it was last seen.
+    /// Only for an enrolled instrument (the listener checks the registry).
+    Locate(String),
 }
 
 impl Request {
@@ -46,6 +55,12 @@ impl Request {
             Request::Stop => json!({"cmd": "stop"}),
             Request::ClearFocus => json!({"cmd": "clear_focus"}),
             Request::Snapshot => json!({"cmd": "snapshot"}),
+            Request::Count(phase) => json!({"cmd": "count", "phase": phase.word()}),
+            Request::Fix(track) => json!({"cmd": "correct", "track_id": track, "accept_guess": true}),
+            Request::Locate(name) => {
+                let id = registry.resolve(name).map_or_else(|| name.clone(), |m| m.id);
+                json!({"cmd": "locate", "instrument": id})
+            }
             Request::Enroll(name) => json!({"cmd": "enroll", "name": name}),
             Request::Correct(track, name) => {
                 let id = registry.resolve(name).map_or_else(|| name.clone(), |m| m.id);
@@ -65,7 +80,7 @@ impl Request {
     /// Whether the daemon is worth starting for it: stopping, clearing,
     /// counting or correcting what is not running needs nothing.
     pub fn starts_daemon(&self) -> bool {
-        matches!(self, Request::Track(_) | Request::Enroll(_))
+        matches!(self, Request::Track(_) | Request::Enroll(_) | Request::Count(_))
     }
 }
 
@@ -83,6 +98,11 @@ struct Rules {
     enroll: Regex,
     correct: Regex,
     snapshot: Regex,
+    pre_count: Regex,
+    post_count: Regex,
+    recount: Regex,
+    fix: Regex,
+    locate: Regex,
     clear_focus: Regex,
     stop: Regex,
     at_start: Regex,
@@ -100,7 +120,7 @@ struct Rules {
 }
 
 const PLACE: &str = r"(?:live\s+)?(?:video\s+stream|video\s+feed|video|stream|screen|camera|webcam|picture|frame|window|display|feed|image)";
-const VERB: &str = r"(track|tracking|follow|following|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]|lock\s+on(?:to)?)\b[\s,:]*";
+const VERB: &str = r"(track|tracking|follow|following|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]|lock\s+on(?:\s*to)?)\b[\s,:]*";
 
 fn rules() -> &'static Rules {
     static RULES: OnceLock<Rules> = OnceLock::new();
@@ -120,6 +140,24 @@ fn rules() -> &'static Rules {
             )),
             snapshot: re(&format!(
                 r"{POLITE}(?:count\s+(?:the\s+)?(?:tray|instruments|kit)|(?:tray|instrument)\s+count|take\s+(?:a\s+)?(?:count|snapshot)|count\s+snapshot)(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            // "Lock pre-op count", "lock the pre-operative count", "take the opening
+            // count" (Whisper: "pre op", "preop", "pre-op").
+            pre_count: re(&format!(
+                r"{POLITE}(?:lock|take|start|do|run|record)\s+(?:in\s+)?(?:the\s+|a\s+)?(?:pre[\s-]?op(?:erative)?|opening|initial|baseline)\s+(?:tray\s+)?count(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            // "Verify post-op count", "check the closing count", "do the final count".
+            post_count: re(&format!(
+                r"{POLITE}(?:verify|check|take|do|run|start|reconcile)\s+(?:the\s+|a\s+)?(?:post[\s-]?op(?:erative)?|closing|final)\s+(?:tray\s+)?count(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            recount: re(&format!(
+                r"{POLITE}(?:re-?count|count\s+(?:it\s+|them\s+|the\s+tray\s+)?again|re-?do\s+(?:the\s+)?count)(?:\s+(?:the\s+)?(?:tray|instruments))?(?:\s+please|\s+now)?[\s.!]*$"
+            )),
+            // "Confirm number 3", "accept box 4": the amber box is what its tag guesses.
+            fix: re(&format!(r"{POLITE}(?:confirm|accept)\s+(?:box\s+|number\s+|#\s*)(?P<n>#?\w+)(?:\s+please)?[\s.!]*$")),
+            // "Where is the Kocher?", "locate the metz".
+            locate: re(&format!(
+                r"{POLITE}(?:where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+|our\s+)?(?P<w1>.+?)|locate\s+(?:the\s+)?(?P<w2>.+?))(?:\s+(?:gone|now))?[\s.!?]*$"
             )),
             // The whole request, so "show all my windows" still goes to Freefall.
             clear_focus: re(concat!(
@@ -240,6 +278,24 @@ pub fn parse(text: &str) -> Option<Request> {
     if r.snapshot.is_match(&s) {
         return Some(Request::Snapshot);
     }
+    if r.pre_count.is_match(&s) {
+        return Some(Request::Count(Phase::Pre));
+    }
+    if r.post_count.is_match(&s) {
+        return Some(Request::Count(Phase::Post));
+    }
+    if r.recount.is_match(&s) {
+        return Some(Request::Count(Phase::Recount));
+    }
+    if let Some(n) = r.fix.captures(&s).and_then(|m| number(m.name("n")?.as_str())) {
+        return Some(Request::Fix(n));
+    }
+    if let Some(m) = r.locate.captures(&s) {
+        let what = m.name("w1").or(m.name("w2")).map(|w| w.as_str().trim().trim_matches(MARKS).to_string()).unwrap_or_default();
+        if !what.is_empty() && what.split_whitespace().count() <= 4 {
+            return Some(Request::Locate(what));
+        }
+    }
     if let Some(m) = r.correct.captures(&s) {
         let n = m.name("n1").or(m.name("n2")).and_then(|n| number(n.as_str()));
         let what = m.name("what").map(|w| w.as_str().trim().to_string()).unwrap_or_default();
@@ -267,6 +323,8 @@ pub fn parse(text: &str) -> Option<Request> {
 }
 
 /// One message to the daemon and its answer; None when no daemon listens.
+/// One that listens but gives no answer (in time) is an error, not None: the
+/// message may have been acted on, so it must not be sent again.
 pub fn ask(message: &Value, timeout: Duration) -> Option<Value> {
     let line = message.to_string() + "\n";
     let mut reply = String::new();
@@ -277,7 +335,7 @@ pub fn ask(message: &Value, timeout: Duration) -> Option<Value> {
         let mut stream = std::os::unix::net::UnixStream::connect(path).ok()?;
         stream.set_read_timeout(Some(timeout)).ok()?;
         stream.write_all(line.as_bytes()).ok()?;
-        BufReader::new(stream).read_line(&mut reply).ok()?;
+        let _ = BufReader::new(stream).read_line(&mut reply);
     }
     #[cfg(not(unix))]
     {
@@ -285,9 +343,9 @@ pub fn ask(message: &Value, timeout: Duration) -> Option<Value> {
         let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
         stream.set_read_timeout(Some(timeout)).ok()?;
         stream.write_all(line.as_bytes()).ok()?;
-        BufReader::new(stream).read_line(&mut reply).ok()?;
+        let _ = BufReader::new(stream).read_line(&mut reply);
     }
-    serde_json::from_str(&reply).ok()
+    Some(serde_json::from_str(&reply).unwrap_or_else(|_| json!({"ok": false, "error": "the tracker gave no answer; see state/tracker.log"})))
 }
 
 /// Start the daemon and wait until it answers.
@@ -296,10 +354,7 @@ pub fn start_daemon() -> Result<(), String> {
     if !python.is_file() {
         return Err(format!("the tracker is not installed: {} is missing (see README)", python.display()));
     }
-    let dir = paths::state_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tracker.log"));
-    let log = log.map_err(|err| format!("state/tracker.log: {err}"))?;
+    let log = paths::open_log("tracker.log").map_err(|err| format!("state/tracker.log: {err}"))?;
     let mut cmd = Command::new(python);
     cmd.arg("-u").arg(paths::tracker_script()).arg("--daemon").stdin(Stdio::null());
     // The daemon shows its boxes with `sankalpa overlay`: this program.
@@ -316,6 +371,23 @@ pub fn start_daemon() -> Result<(), String> {
     Err("the tracker daemon did not start; see state/tracker.log".into())
 }
 
+/// Whether a camera is being tracked now, its picture in a window on the screen.
+pub fn camera_on() -> bool {
+    ask(&json!({"cmd": "status"}), Duration::from_secs(3)).is_some_and(|s| s["camera"].as_bool() == Some(true))
+}
+
+/// The answer to `message` when no daemon runs. Stopping what does not run is
+/// done; correcting, counting or finding something did not happen, and must
+/// not be reported as if it had.
+fn not_running(message: &Value) -> Value {
+    match message["cmd"].as_str() {
+        Some("correct" | "snapshot" | "locate" | "count_confirm") => {
+            json!({"ok": false, "running": false, "error": "nothing is being tracked: the tracker is not running"})
+        }
+        _ => json!({"ok": true, "running": false}),
+    }
+}
+
 /// Send `message`, starting the daemon first when `start` and none listens.
 pub fn send(message: &Value, start: bool) -> Value {
     let long = Duration::from_secs(200);
@@ -323,7 +395,7 @@ pub fn send(message: &Value, start: bool) -> Value {
         return reply;
     }
     if !start {
-        return json!({"ok": true, "running": false});
+        return not_running(message);
     }
     match start_daemon() {
         Ok(()) => ask(message, long).unwrap_or_else(|| json!({"ok": false, "error": "the tracker daemon gave no answer"})),
@@ -415,6 +487,16 @@ mod tests {
 
     fn track(names: &[&str]) -> Option<Request> {
         Some(Request::Track(names.iter().map(|n| n.to_string()).collect()))
+    }
+
+    #[test]
+    fn nothing_is_said_to_be_done_without_a_daemon() {
+        for request in [Request::Fix(3), Request::Correct(3, "metz".into()), Request::Snapshot, Request::Locate("metz".into())] {
+            let reply = not_running(&request.message());
+            assert!(reply["ok"] == false && reply["error"].is_string(), "{request:?}: {reply}");
+        }
+        assert_eq!(not_running(&Request::Stop.message())["ok"], true);
+        assert_eq!(not_running(&json!({"cmd": "status"}))["ok"], true);
     }
 
     #[test]
@@ -548,6 +630,45 @@ mod tests {
         );
         assert_eq!(Request::Enroll(None).message(), json!({"cmd": "enroll", "name": null}));
         assert!(Request::Enroll(None).starts_daemon() && !Request::Snapshot.starts_daemon());
+    }
+
+    #[test]
+    fn tray_counts_by_voice() {
+        for (said, want) in [
+            ("lock pre-op count", Request::Count(Phase::Pre)),
+            ("Lock pre op count.", Request::Count(Phase::Pre)),
+            ("lock the preop count please", Request::Count(Phase::Pre)),
+            ("take the pre-operative count", Request::Count(Phase::Pre)),
+            ("please lock the opening count", Request::Count(Phase::Pre)),
+            ("verify post-op count", Request::Count(Phase::Post)),
+            ("Verify post op count!", Request::Count(Phase::Post)),
+            ("check the closing count", Request::Count(Phase::Post)),
+            ("do the final tray count now", Request::Count(Phase::Post)),
+            ("recount", Request::Count(Phase::Recount)),
+            ("Re-count.", Request::Count(Phase::Recount)),
+            ("count the tray again", Request::Count(Phase::Recount)),
+            ("recount the instruments please", Request::Count(Phase::Recount)),
+            ("confirm number 3", Request::Fix(3)),
+            ("accept box four", Request::Fix(4)),
+            ("where is the Kocher?", Request::Locate("Kocher".into())),
+            ("where's the metz", Request::Locate("metz".into())),
+            ("locate the DeBakey forceps", Request::Locate("DeBakey forceps".into())),
+            // Unchanged: the plain snapshot, and a correction.
+            ("count the tray", Request::Snapshot),
+            ("correct number 3 to Kocher", Request::Correct(3, "Kocher".into())),
+        ] {
+            assert_eq!(parse(said), Some(want), "{said}");
+        }
+        for said in ["lock the screen", "verify my email", "count to ten", "confirm the meeting", "post a count on slack"] {
+            assert!(!matches!(parse(said), Some(Request::Count(_) | Request::Fix(_))), "{said}");
+        }
+        let r = surgical();
+        assert_eq!(Request::Count(Phase::Pre).message(), json!({"cmd": "count", "phase": "pre"}));
+        assert_eq!(Request::Count(Phase::Recount).message(), json!({"cmd": "count", "phase": "recount"}));
+        assert_eq!(Request::Fix(3).message(), json!({"cmd": "correct", "track_id": 3, "accept_guess": true}));
+        assert_eq!(parse("where is the kosher").unwrap().message_with(&r), json!({"cmd": "locate", "instrument": "kocher_clamp"}));
+        assert!(Request::Count(Phase::Post).starts_daemon() && !Request::Fix(1).starts_daemon());
+        assert!(!Request::Locate("x".into()).starts_daemon());
     }
 
     #[test]

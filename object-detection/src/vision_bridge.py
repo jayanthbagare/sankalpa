@@ -117,6 +117,9 @@ def serialize_scene_state(
     }
 
 
+MAX_REQUEST_CHARS = 64 * 1024
+
+
 class VisionBridgeServer:
     """Line-delimited JSON TCP server on loopback for querying Object-Detection-AI."""
 
@@ -153,7 +156,11 @@ class VisionBridgeServer:
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                # On Windows SO_REUSEADDR lets another program take the port over.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((self.host, self.port))
             sock.listen(8)
             sock.settimeout(0.5)
@@ -288,7 +295,7 @@ class VisionBridgeServer:
                 try:
                     conn.settimeout(3.0)
                     reader = conn.makefile("r", encoding="utf-8", errors="replace")
-                    raw_line = reader.readline()
+                    raw_line = reader.readline(MAX_REQUEST_CHARS)
                     if not raw_line or not raw_line.strip():
                         resp: Dict[str, Any] = {"ok": False, "error": "empty request"}
                     else:

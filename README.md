@@ -51,10 +51,11 @@ cargo build --release --manifest-path rs/Cargo.toml
 | `sankalpa session`, `task TEXT`, `ask` | A typed prompt in the terminal; one typed request; the Omarchy menu's input box |
 | `sankalpa track [--source SRC] [--kit KIT] NAME… \| --stop \| --clear-focus \| --snapshot \| --correct N NAME \| --reload \| --status \| --warm \| --quit` | The tracker (starts the daemon when needed). NAME is anything to look for, or an enrolled instrument by name or alias; `instruments` is the whole active kit. SRC: a camera, stream or video file |
 | `sankalpa enroll --name NAME [--alias A,B] [--expected N] [--kit KIT] [--length-mm MM] [--shots 3-5] [--source SRC]` | Teach an instrument from the camera (follows the steps until it is saved and under test). `--list`, `--use-kit KIT`, `--reload`, `--status`, `--cancel` |
+| `sankalpa count --phase pre\|post \| --recount [--kit KIT] [--initials AB/CD] [--note TEXT]` | Pre-op / post-op tray count sessions in `state/counts/`: a stabilised snapshot (hands out), Tier-B check of every item, overlap warning, pre/post diff with ghost thumbnails of what is missing. Never final until a person confirms it in the `confirm` dialog. `--fix N`, `--show [ID]`, `--list`. An assistive cross-check beside the mandatory manual count |
 | `sankalpa vision TEXT… \| --status \| --start \| --stop \| --clear-focus \| --parse TEXT` | Control or query the integrated `object-detection/` webcam/holding bridge over TCP (`127.0.0.1:47614`) |
 | `sankalpa route "…"` | Where a spoken request would go (tracker, `vision`, `drive`, `guide`, …) |
 | `sankalpa history [--json]` | The last five requests |
-| `sankalpa toast "…"`, `confirm QUESTION SECONDS`, `overlay [--demo]`, `speak TEXT` | The answer toast, the Allow / Deny dialog, the drawing overlay, and Sankalpa's female TTS voice |
+| `sankalpa toast "…"`, `confirm [--title T] [--initials optional\|single\|dual] QUESTION SECONDS`, `overlay [--demo]`, `speak TEXT` | The answer toast, the Allow / Deny dialog, the drawing overlay (JSON drawings on standard input), an answer spoken aloud |
 | `sankalpa toggle-listener`, `edit-config` | Switch the service on or off; open `config/listener.toml` |
 
 API keys are taken from the environment, else from `~/.zshrc`, `~/.bashrc` and `~/.config/freefall/env`.
@@ -192,6 +193,22 @@ bin/sankalpa track --warm    # the first run downloads the models (about 600 MB)
 Manual input tests, without a model: `tests/01-pointer-move.sh` (logs in `state/tests/`), and
 `freefall/clients/target/release/freefall-linux input-test --help`.
 
+**Tray counts, pre-op and post-op.** "Sankalpa, lock pre-op count", "verify post-op count" and "recount" (or
+`sankalpa count --phase pre|post|--recount`) take a stabilised snapshot of the active kit: refused while a hand is in
+the tray ("Hands detected — clear tray to count"); fresh detections gathered over `tracker_count_window_s` (1.5–2 s);
+every item checked by the Tier-B verifier; each mask's area and solidity compared with the instrument's enrolled
+single-tool shape, so a pile gets a red "OVERLAPPING TOOLS — PLEASE SEPARATE" box and blocks confirmation until it is
+separated or overridden (`--override-overlap`, recorded). A session is one JSON file in `state/counts/<id>.json` (status
+`OPEN` → `PRE_LOCKED` → `DISCREPANCY`/`RECONCILED`: the pre-op tray picture, counts, boxes and a thumbnail of every
+item; each post-op attempt with its diff and resolution notes; sign-offs with optional initials), its pictures beside
+it. A post-op scan colours boxes matched (green), extra (magenta), unverified (amber) and overlapping (red), and shows a
+MISSING vs PRE-OP panel with each missing tool's own pre-op thumbnail. Saying a missing tool's name answers "<Name>: not
+currently visible — last seen in <zone> at HH:MM:SS". Nothing is locked or reconciled by Sankalpa: `sankalpa count`
+asks a person with `sankalpa confirm` (initials per `count_signoff`: `optional`, `single` or `dual`), and a discrepancy
+needs a resolution note to be confirmed. Tapping an amber box in the camera window (or "fix number 3") accepts its best
+guess, teaches the verifier, and re-evaluates the diff without counting again. It is an assistive count verification
+aid beside the mandatory manual count, never instead of it; see `docs/clinical-guide.md` (6.5).
+
 ## Integrated Object Detection (`object-detection/`)
 
 Sankalpa includes a modular real-time object-detection and hand-holding application in [`object-detection/`](object-detection/README.md) (`YOLO-World` + optional fine-tuned custom YOLO checkpoints + `MediaPipe Hands` + CIELAB/HSV color classification). Sankalpa handles all wake-word speech recognition and female SAPI5 / Linux TTS answers (`speak_answers = true`), while `object-detection/` runs vision-only and exposes a loopback JSON TCP bridge (`127.0.0.1:47614`, configurable via `SANKALPA_VISION_PORT` or `SANKALPA_VISION_DIR`).
@@ -227,6 +244,9 @@ sankalpa track --status; tail -f state/tracker.log
 
 # The instrument library, a count now, and which instrument a spoken name means
 sankalpa enroll --list; sankalpa track --snapshot; sankalpa route "track the metsenbaum"
+
+# Tray count sessions: the list, the latest in full, and where "verify post-op count" goes
+sankalpa count --list; sankalpa count --show; sankalpa route "verify post-op count"
 
 # Type or click without a model (drive-mode input test; goes to the focused window)
 freefall/clients/target/release/freefall-linux input-test type "hello"
