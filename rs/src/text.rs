@@ -23,6 +23,7 @@ pub fn normalize(text: &str) -> String {
 pub struct Rules {
     keyword: Regex,
     keyword_at_start: Regex,
+    fuzzy_keyword: String,
     leading_marks: Regex,
     filler: Regex,
     question: Regex,
@@ -32,6 +33,88 @@ pub struct Rules {
 }
 
 const POLITE: &str = r"^(?:(?:can|could|would|will)\s+you\s+(?:please\s+|just\s+)?|please\s+|just\s+)?";
+const LEADING_FILLER: [&str; 10] = ["hey", "ok", "okay", "oh", "um", "uh", "yo", "hi", "hello", "please"];
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn strip_possessive(word: &str) -> &str {
+    word.strip_suffix("'s").unwrap_or(word)
+}
+
+fn is_fuzzy_wake(cand: &str, target: &str) -> bool {
+    let t_len = target.chars().count();
+    let c_len = cand.chars().count();
+    if t_len < 6 || c_len < 5 {
+        return false;
+    }
+    let Some(t0) = target.chars().next() else { return false };
+    let Some(c0) = cand.chars().next() else { return false };
+    let soft_s = t0 == 's'
+        && (cand.starts_with("sh")
+            || c0 == 'z'
+            || cand.starts_with("ci")
+            || cand.starts_with("ce")
+            || cand.starts_with("cy"));
+    if t0 != c0 && !soft_s {
+        return false;
+    }
+    let max_dist = if t_len >= 7 { 2 } else { 1 };
+    levenshtein(cand, target) <= max_dist
+}
+
+fn fuzzy_wake_end(raw: &str, target: &str) -> Option<usize> {
+    if target.chars().count() < 6 {
+        return None;
+    }
+    let mut spans: Vec<(usize, String)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in raw.char_indices() {
+        let is_word = ch.is_alphanumeric() || ch == '\'' || ch == '_' || unicode_normalization::char::is_combining_mark(ch);
+        if is_word {
+            start.get_or_insert(idx);
+        } else if let Some(s) = start.take() {
+            let norm = normalize(&raw[s..idx]);
+            if !norm.is_empty() {
+                spans.push((idx, norm));
+            }
+        }
+    }
+    if let Some(s) = start {
+        let norm = normalize(&raw[s..]);
+        if !norm.is_empty() {
+            spans.push((raw.len(), norm));
+        }
+    }
+    let mut idx = 0;
+    while idx < spans.len() && LEADING_FILLER.contains(&spans[idx].1.as_str()) {
+        idx += 1;
+    }
+    let first = spans.get(idx)?;
+    if is_fuzzy_wake(strip_possessive(&first.1), target) {
+        return Some(first.0);
+    }
+    if let Some(second) = spans.get(idx + 1) {
+        let joined = format!("{}{}", first.1, strip_possessive(&second.1));
+        if is_fuzzy_wake(&joined, target) {
+            return Some(second.0);
+        }
+    }
+    None
+}
 
 impl Rules {
     pub fn new(cfg: &Config) -> Rules {
@@ -47,6 +130,7 @@ impl Rules {
         Rules {
             keyword: re(&format!(r"\b(?:{pattern})\b")),
             keyword_at_start: re(&format!(r"^(?:{pattern})\b")),
+            fuzzy_keyword: normalize(&cfg.keyword),
             leading_marks: re(r"^[\s,.:;!\-–—?]+"),
             filler: re(r"^(?:(?:hey|ok|okay|oh|um|uh|yo|hi|hello|please)\s+)+"),
             question: re(concat!(
@@ -87,18 +171,30 @@ impl Rules {
     pub fn wake_command(&self, raw: &str) -> Option<String> {
         let cleaned = raw.trim();
         let norm = normalize(cleaned);
-        let found = self.keyword.find(&norm)?;
-        let mut rest = match self.keyword.find(cleaned) {
-            Some(m) => cleaned[m.end()..].to_string(),
-            None => norm[found.end()..].to_string(),
+        let mut rest = if let Some(found) = self.keyword.find(&norm) {
+            match self.keyword.find(cleaned) {
+                Some(m) => cleaned[m.end()..].to_string(),
+                None => norm[found.end()..].to_string(),
+            }
+        } else if let Some(end) = fuzzy_wake_end(cleaned, &self.fuzzy_keyword) {
+            cleaned[end..].to_string()
+        } else {
+            return None;
         };
         loop {
             let before = rest.clone();
+            if let Some(after) = rest.strip_prefix("'s").or_else(|| rest.strip_prefix("’s")) {
+                if after.chars().next().is_none_or(|c| !c.is_alphanumeric()) {
+                    rest = after.to_string();
+                }
+            }
             rest = self.leading_marks.replace(&rest, "").trim().to_string();
             rest = self.filler.replace(&rest, "").trim().to_string();
             rest = self.leading_marks.replace(&rest, "").trim().to_string();
             if let Some(again) = self.keyword_at_start.find(&rest) {
                 rest = rest[again.end()..].to_string();
+            } else if let Some(end) = fuzzy_wake_end(&rest, &self.fuzzy_keyword) {
+                rest = rest[end..].to_string();
             }
             if rest == before {
                 return Some(rest);
@@ -153,6 +249,32 @@ mod tests {
         assert_eq!(rules.wake_command("sun-kalpa ok um scroll down"), Some("scroll down".into()));
         assert_eq!(rules.wake_command("open Firefox"), None);
         assert_eq!(rules.wake_command(""), None);
+    }
+
+    #[test]
+    fn fuzzy_wake_word_matches_slight_variants_without_false_positives() {
+        let rules = Rules::new(&Config::default());
+        assert_eq!(
+            rules.wake_command("Saankalpa. Can you draw a box around the room?"),
+            Some("Can you draw a box around the room?".into())
+        );
+        assert_eq!(rules.wake_command("Synkalpa, open Firefox."), Some("open Firefox.".into()));
+        assert_eq!(rules.wake_command("Hey Sankalbo!"), Some(String::new()));
+        assert_eq!(rules.wake_command("San kalbo, what time is it?"), Some("what time is it?".into()));
+        assert_eq!(rules.wake_command("Sankalpa's open Chrome"), Some("open Chrome".into()));
+        assert_eq!(rules.wake_command("Saankalpa, Sankalbo."), Some(String::new()));
+        for non_wake in [
+            "simple test",
+            "sample code",
+            "cancel that",
+            "center window",
+            "circle button",
+            "sandal shop",
+            "please open Firefox",
+            "hello simple world",
+        ] {
+            assert_eq!(rules.wake_command(non_wake), None, "{non_wake}");
+        }
     }
 
     #[test]

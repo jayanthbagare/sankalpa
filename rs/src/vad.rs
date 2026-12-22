@@ -52,10 +52,14 @@ impl Vad {
         self.in_speech
     }
 
-    /// Frames to forget: the microphone is hearing Sankalpa's own chime.
+    /// Frames to forget: the microphone is hearing Sankalpa's own chime or voice.
     pub fn ignore(&mut self) {
         self.pre_roll.clear();
         self.onset = 0;
+        self.silence = 0;
+        self.in_speech = false;
+        self.started_armed = false;
+        self.speech.clear();
     }
 
     /// One 30 ms frame. Returns a finished utterance and whether it began
@@ -88,7 +92,14 @@ impl Vad {
                 }
             } else {
                 self.onset = 0;
-                self.noise_floor = 0.96 * self.noise_floor + 0.04 * level.min(threshold);
+                // Cap upward adaptation below `min_rms` so soft speech or brief spikes never
+                // create a feedback loop that raises `threshold` out of reach.
+                let cap = (min_rms * 0.75).max(1.0);
+                if level < self.noise_floor {
+                    self.noise_floor = 0.96 * self.noise_floor + 0.04 * level;
+                } else {
+                    self.noise_floor = (0.99 * self.noise_floor + 0.01 * level.min(cap)).min(cap);
+                }
             }
             return None;
         }
@@ -171,5 +182,22 @@ mod tests {
     fn loudness() {
         assert_eq!(rms(&[]), 0.0);
         assert_eq!(rms(&[3, -3, 3, -3]), 3.0);
+    }
+
+    #[test]
+    fn noise_floor_cannot_run_away_on_soft_speech() {
+        let mut vad = Vad::default();
+        // Repeated moderate frames (below min_rms * 1.5 but above initial noise_floor)
+        // must never push threshold so high that normal speech (rms 600) is blocked.
+        for _ in 0..400 {
+            let _ = vad.feed(&frame(330), false, &T);
+        }
+        assert!(vad.noise_floor <= T.min_rms * 0.75 + 1e-6, "noise_floor={}", vad.noise_floor);
+        for _ in 0..4 {
+            let _ = vad.feed(&frame(750), false, &T);
+        }
+        assert!(vad.in_speech(), "normal speech should still trigger after noise adaptation");
+        vad.ignore();
+        assert!(!vad.in_speech(), "ignore should clear mid-utterance partial speech");
     }
 }

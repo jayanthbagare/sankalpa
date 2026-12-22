@@ -37,6 +37,8 @@ pub struct Config {
     /// Who confirms a tray count (`sankalpa count`): "optional" initials,
     /// "single" (initials needed) or "dual" (two people's, "AB/CD").
     pub count_signoff: String,
+    pub speak_answers: bool,
+    pub speech_rate: i32,
 }
 
 impl Default for Config {
@@ -71,6 +73,8 @@ impl Default for Config {
             play_chime: true,
             notify: true,
             count_signoff: "optional".into(),
+            speak_answers: true,
+            speech_rate: 1,
         }
     }
 }

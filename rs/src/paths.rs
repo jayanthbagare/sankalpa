@@ -111,3 +111,49 @@ pub fn freefall_appimage() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     home.join(".local").join("bin").join("freefall")
 }
+
+fn is_vision_dir(dir: &Path) -> bool {
+    dir.join("main.py").is_file() && dir.join("src").join("vision_bridge.py").is_file()
+}
+
+/// Locate Sankalpa's integrated `object-detection/` component inside the repository
+/// (or an explicit `SANKALPA_VISION_DIR` override when set).
+pub fn vision_dir() -> Option<PathBuf> {
+    if let Some(env_dir) = std::env::var_os("SANKALPA_VISION_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(env_dir);
+        if is_vision_dir(&p) {
+            return Some(p);
+        }
+    }
+    let proj = project_dir();
+    [proj.join("object-detection"), proj.join("object_detection")]
+        .into_iter()
+        .find(|d| is_vision_dir(d))
+}
+
+/// Python interpreter for `object-detection/`.
+pub fn vision_python(dir: &Path) -> PathBuf {
+    for env_name in [".venv", "venv"] {
+        let own = venv_python(&dir.join(env_name));
+        if own.is_file() {
+            return own;
+        }
+    }
+    let track = tracker_python();
+    if track.is_file() {
+        return track;
+    }
+    PathBuf::from(if IS_WINDOWS { "python" } else { "python3" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_internal_object_detection_dir_without_sibling_dependency() {
+        let real = vision_dir().expect("sankalpa/object-detection should resolve inside project_dir");
+        assert!(is_vision_dir(&real));
+        assert_eq!(real.file_name().and_then(|n| n.to_str()), Some("object-detection"));
+    }
+}

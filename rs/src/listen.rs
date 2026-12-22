@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(feature = "stt"), allow(dead_code, unused_imports))]
 
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, TrySendError};
@@ -17,7 +18,7 @@ use crate::config::Config;
 use crate::history::{self, Record};
 use crate::text::{self, Rules};
 use crate::vad::{Tuning, Vad, FRAME_SAMPLES, RATE};
-use crate::{mic, paths, sound, stt, track};
+use crate::{mic, paths, sound, stt, track, vision};
 
 fn log(message: &str) {
     println!("[{}] {message}", chrono::Local::now().format("%H:%M:%S"));
@@ -87,20 +88,12 @@ impl Listener {
         }
     }
 
-    /// "Track the pen" / "stop tracking": the tracker answers in well under
-    /// a second, and no model in the cloud is asked. True when it was one.
-    fn dispatch_tracking(&self, cfg: &Config, said: &str) -> bool {
-        let Some(request) = track::parse(said) else { return false };
-        let started = Instant::now();
-        let registry = crate::instruments::Registry::load();
-        // "Where is the save button?" is not about an instrument: Freefall's.
-        if let track::Request::Locate(name) = &request {
-            if registry.resolve(name).is_none() {
-                return false;
-            }
-        }
+    /// "Track the pen" / "stop tracking" / enroll / count: runs in the background so listening stays responsive.
+    fn dispatch_tracking(&self, cfg: &Config, request: track::Request, registry: crate::instruments::Registry) {
+        let cfg = cfg.clone();
+        sound::chime(&cfg, false);
         // A tray count runs on its own (a few seconds, then a person confirms
-        // it on the workstation): the listener goes on listening meanwhile.
+        // it on the workstation).
         if let track::Request::Count(phase) = &request {
             let mut cmd = Command::new(paths::this_program());
             cmd.args(["count", "--voice"]);
@@ -115,28 +108,65 @@ impl Listener {
             let result = cmd.spawn();
             log(&format!("tray count {phase:?}: {}", if result.is_ok() { "started" } else { "failed to start" }));
             if let Err(err) = result {
-                sound::notify(cfg, &format!("{} · Count not started", cfg.title()), &err.to_string(), true);
+                sound::notify(&cfg, &format!("{} · Count not started", cfg.title()), &err.to_string(), true);
+                sound::speak(&cfg, "The count did not start.");
             }
-            sound::chime(cfg, false);
-            return true;
+            return;
         }
-        let reply = track::send(&request.message_with(&registry), request.starts_daemon());
-        log(&format!("tracker {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let reply = track::send(&request.message_with(&registry), request.starts_daemon());
+            log(&format!("tracker {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
+            let title = cfg.title();
+            if reply["ok"].as_bool() != Some(true) {
+                let error = reply["error"].as_str().unwrap_or("see state/tracker.log");
+                sound::notify(&cfg, &format!("{title} · Tracking failed"), error, true);
+                sound::speak(&cfg, "Tracking failed.");
+            } else {
+                let (heading, body) = tracking_note(&request, &reply);
+                sound::notify(&cfg, &format!("{title} · {heading}"), &body, false);
+                sound::speak(&cfg, &heading);
+            }
+        });
+    }
+
+    /// Integrated `object-detection/` handler: runs on a background thread so listening never freezes.
+    fn dispatch_vision(&self, cfg: &Config, request: vision::Request) {
+        let cfg = cfg.clone();
         let title = cfg.title();
-        if reply["ok"].as_bool() != Some(true) {
-            let error = reply["error"].as_str().unwrap_or("see state/tracker.log");
-            sound::notify(cfg, &format!("{title} · Tracking failed"), error, true);
-        } else {
-            let (heading, body) = tracking_note(&request, &reply);
-            sound::notify(cfg, &format!("{title} · {heading}"), &body, false);
-        }
-        sound::chime(cfg, false);
-        true
+        sound::chime(&cfg, false);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let needs_boot = matches!(request, vision::Request::Start | vision::Request::Ask(_))
+                && !vision::is_bridge_alive();
+            if needs_boot {
+                sound::notify(&cfg, &format!("{title} · Vision"), "Starting object detection...", false);
+                sound::speak(&cfg, "Starting object detection.");
+            }
+            let reply = vision::dispatch(&request, true);
+            log(&format!("vision {request:?} -> {reply} ({:.2}s)", started.elapsed().as_secs_f64()));
+            if reply["ok"].as_bool() == Some(true) {
+                let answer = reply["answer"].as_str().unwrap_or("Done.");
+                sound::notify(&cfg, &format!("{title} · Vision"), answer, false);
+                if !matches!(request, vision::Request::Start) || !needs_boot {
+                    sound::speak(&cfg, answer);
+                } else {
+                    sound::speak(&cfg, "Object detection is ready.");
+                }
+            } else {
+                let err = reply["error"].as_str().unwrap_or("Object detection unavailable");
+                sound::notify(&cfg, &format!("{title} · Vision error"), err, true);
+                sound::speak(&cfg, err);
+            }
+        });
     }
 
     fn dispatch(&self, cfg: &Config, said: &str, source: &str, raw: &str) {
-        if self.dispatch_tracking(cfg, said) {
-            return;
+        let registry = crate::instruments::Registry::load();
+        match vision::decide(said, &registry, &vision::Running::now()) {
+            vision::Target::Tracker(request) => return self.dispatch_tracking(cfg, request, registry),
+            vision::Target::Vision(request) => return self.dispatch_vision(cfg, request),
+            vision::Target::Freefall => {}
         }
         let mode = self.rules.lock().unwrap().mode(cfg, said);
         let title = cfg.title();
@@ -161,22 +191,37 @@ impl Listener {
         } else {
             let mut cmd = Command::new(paths::this_program());
             cmd.args(["run", "--mode", &mode, "--text", said]).env("SANKALPA_HEADLESS", "1");
-            cmd.stdin(Stdio::null());
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped());
             crate::proc::no_window(&mut cmd);
             cmd
         };
         cmd.env("SANKALPA_SOURCE", source).env("SANKALPA_RAW_TRANSCRIPT", raw);
         match cmd.spawn() {
             Ok(mut child) if !in_terminal => {
-                // Its output goes to the listener's log; say how it ended.
+                // Stream Freefall output and speak `say:` lines in Sankalpa's female TTS voice.
                 let (cfg, said, mode) = (cfg.clone(), said.to_string(), mode.clone());
-                std::thread::spawn(move || match child.wait() {
-                    Ok(status) if status.success() => {
-                        if mode != "guide" {
-                            sound::notify(&cfg, "Freefall Done", &said, false);
+                let stdout = child.stdout.take();
+                std::thread::spawn(move || {
+                    if let Some(out) = stdout {
+                        // Read to the end whatever is in it: a closed pipe would stop the run.
+                        for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
+                            let line = String::from_utf8_lossy(&line);
+                            if let Some(body) = line.trim().strip_prefix("say:") {
+                                let spoken = body.trim();
+                                if !spoken.is_empty() {
+                                    sound::speak(&cfg, spoken);
+                                }
+                            }
                         }
                     }
-                    _ => sound::notify(&cfg, "Freefall Stopped", &said, false),
+                    match child.wait() {
+                        Ok(status) if status.success() => {
+                            if mode != "guide" {
+                                sound::notify(&cfg, "Freefall Done", &said, false);
+                            }
+                        }
+                        _ => sound::notify(&cfg, "Freefall Stopped", &said, false),
+                    }
                 });
             }
             Ok(_) => {}
@@ -196,6 +241,7 @@ impl Listener {
             (before(t.cooldown_until), before(t.armed_until))
         };
         if in_cooldown && !was_armed {
+            log("ignored utterance during cooldown");
             return;
         }
         let armed = was_armed || still_armed;
@@ -244,6 +290,9 @@ impl Listener {
             self.disarm(&cfg, true);
             log(&format!("heard armed command ({ms}ms): {said:?}"));
             self.dispatch(&cfg, &said, "voice-armed", &said);
+        } else {
+            // Not addressed to Sankalpa: what people in the room say is never written down.
+            log(&format!("heard speech without the wake word ({seconds:.1}s audio, {ms}ms)"));
         }
     }
 }
@@ -325,9 +374,10 @@ fn hear_file(cfg: &Config, path: &str) -> i32 {
         let goes = match rules.wake_command(&said) {
             None => "no wake word".to_string(),
             Some(command) if command.is_empty() => "wake word alone: armed".to_string(),
-            Some(command) => match track::parse(&command) {
-                Some(request) => format!("tracker {request:?}"),
-                None => format!("{} {command:?}", rules.mode(cfg, &command)),
+            Some(command) => match vision::decide(&command, &crate::instruments::Registry::load(), &vision::Running::now()) {
+                vision::Target::Tracker(request) => format!("tracker {request:?}"),
+                vision::Target::Vision(request) => format!("vision {request:?}"),
+                vision::Target::Freefall => format!("{} {command:?}", rules.mode(cfg, &command)),
             },
         };
         println!(
@@ -377,14 +427,15 @@ pub fn main(args: &[String]) -> i32 {
         started.elapsed().as_secs_f64(),
         cfg.title()
     ));
-    // The tracker loads its models now, so the first "track ..." is fast.
+    // Warm Windows SAPI5 female TTS and tracker models in the background so the first request responds fast.
+    sound::warm(&cfg);
     if paths::tracker_python().is_file() {
         std::thread::spawn(|| {
             let _ = track::send(&json!({"cmd": "warm"}), true);
         });
     }
 
-    let (utterances, work) = sync_channel::<(Vec<i16>, bool)>(4);
+    let (utterances, work) = sync_channel::<(Vec<i16>, bool)>(8);
     let worker = {
         let listener = listener.clone();
         std::thread::spawn(move || {
@@ -423,7 +474,7 @@ pub fn main(args: &[String]) -> i32 {
                 let armed = before(t.armed_until);
                 let expired = !armed && !t.announced_expired && !vad.in_speech();
                 t.announced_expired |= expired;
-                (before(t.ignore_mic_until), armed, expired)
+                (before(t.ignore_mic_until) || sound::is_speaking(), armed, expired)
             };
             if expired {
                 let title = cfg.title();

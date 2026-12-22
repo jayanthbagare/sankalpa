@@ -111,7 +111,7 @@ pub fn client_command(
 ) -> Result<Vec<String>, String> {
     let wants_fork = programs.use_fork_always || mode == "drive" || mode == "guide";
     let Some(fork) = programs.fork_client.as_ref().filter(|_| wants_fork) else {
-        if wants_fork && (mode == "drive" || paths::IS_WINDOWS) {
+        if wants_fork && (mode == "drive" || programs.use_fork_always) {
             return Err(format!(
                 "the Freefall client is not built: {} (see README: cargo build --release in freefall/clients)",
                 paths::fork_client().display()
@@ -432,6 +432,11 @@ pub fn main(args: &[String]) -> i32 {
         if crate::track::camera_on() {
             return Err("the camera is on, and a request like this sends a picture of the screen, with the tray in it, \
                         to the cloud model: say \"clear focus\" first"
+                .into());
+        }
+        if crate::vision::is_bridge_alive() {
+            return Err("object detection is on, and a request like this sends a picture of the screen, with its camera \
+                        window in it, to the cloud model: say \"stop object detection\" first"
                 .into());
         }
         if !port_open(BRAIN_PORT) {

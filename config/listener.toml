@@ -69,6 +69,8 @@ cooldown_s = 2.0
 # User feedback
 play_chime = true
 notify = true
+speak_answers = true
+speech_rate = 1
 
 # Live object tracking ("track the pen", "stop tracking"): src/tracker.py, all local.
 tracker_confidence = 0.2

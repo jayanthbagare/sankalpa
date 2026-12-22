@@ -120,7 +120,7 @@ struct Rules {
 }
 
 const PLACE: &str = r"(?:live\s+)?(?:video\s+stream|video\s+feed|video|stream|screen|camera|webcam|picture|frame|window|display|feed|image)";
-const VERB: &str = r"(track|tracking|follow|following|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]|lock\s+on(?:to)?)\b[\s,:]*";
+const VERB: &str = r"(track|tracking|follow|following|keep\s+(?:an?\s+)?(?:eye|track)\s+o[nf]|lock\s+on(?:\s*to)?)\b[\s,:]*";
 
 fn rules() -> &'static Rules {
     static RULES: OnceLock<Rules> = OnceLock::new();

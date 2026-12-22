@@ -485,7 +485,11 @@ These reports are how the trial is evaluated and how the settings get tuned.
 - Other requests ("open …", a question) send a picture of the **screen** to a cloud model. Because the camera window
   shows the tray, Sankalpa refuses them while the camera is on: say "clear focus" first. Do not start the camera while
   such a request is still running, and keep patient data off the screen when you make one.
-- Speech is turned into text on the workstation itself.
+- Speech is turned into text on the workstation itself. What is said without the wake word is not written to the log.
+- "Start object detection" opens a separate camera window for everyday objects. It does not know the instruments and
+  is **not part of the count**; Sankalpa does not pass questions about the tray to it. While it is open, requests that
+  would send the screen to the cloud are refused, as in camera mode: say "stop object detection" first.
+- Answers are spoken aloud. Set `speak_answers = false` in `config/listener.toml` where that is not wanted.
 - The instrument library stores **pictures of instruments only**. Keep patients, faces, screens with patient data and
   paperwork **out of the camera's view**, so that no such picture is stored when an instrument is taught or corrected.
 - The camera is on only while Sankalpa is tracking, and is switched off by "clear focus" or "stop tracking".

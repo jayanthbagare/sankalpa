@@ -8,6 +8,8 @@
 #   google/gemini-3.8-flash       13-23 s
 #   google/gemini-3.5-flash-lite  about 1.2 s, but answers in 0-1000 coordinates, not pixels
 provider = "openai-compatible:anthropic/claude-haiku-5.5"
+# Optional alternative — Direct Google Gemini API (set GEMINI_API_KEY once):
+# provider = "gemini:gemini-3.1-flash-lite"
 max_tokens = 8192
 # Sankalpa's client may use drive mode (the real pointer and keyboard). It
 # still has to ask for it on every run (--allow-drive).
@@ -15,6 +17,8 @@ drive_allowed = true
 
 [keys]
 openai-compatible = "OPENROUTER_API_KEY"
+# Optional alternative (Direct Gemini API):
+# gemini = "GEMINI_API_KEY"
 
 [base_urls]
 openai-compatible = "https://openrouter.ai/api/v1"
