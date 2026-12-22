@@ -27,6 +27,8 @@ session store are tested in tests/test_tracker.py.
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import json
 import os
 import re
@@ -39,6 +41,9 @@ COUNTS_DIR = PROJECT_DIR / "state" / "counts"
 
 OPEN, PRE_LOCKED, DISCREPANCY, RECONCILED = "OPEN", "PRE_LOCKED", "DISCREPANCY", "RECONCILED"
 STATUSES = (OPEN, PRE_LOCKED, DISCREPANCY, RECONCILED)
+# A count that names no session only ever goes on with one this recent: an
+# older one is most likely another patient's, left unreconciled.
+SESSION_MAX_AGE_S = 24 * 3600.0
 
 HANDS_MESSAGE = "Hands detected \u2014 clear tray to count"
 OVERLAP_MESSAGE = "OVERLAPPING TOOLS \u2014 PLEASE SEPARATE"
@@ -81,16 +86,23 @@ class Aggregator:
         self.tracks: dict[int, dict] = {}
         self.result: list[dict] | None = None
         self.error = ""
+        self.evidence = None  # what the last counted frame showed (the caller's own)
         self.done = threading.Event()
 
-    def feed(self, now: float, stable: list[dict], tray_clear: bool | None) -> None:
+    def fail(self, reason: str) -> None:
+        """No count comes out of this window, and why."""
+        if not self.done.is_set():
+            self.error = reason
+            self.done.set()
+
+    def feed(self, now: float, stable: list[dict], tray_clear: bool | None, evidence=None) -> None:
         if self.done.is_set():
             return
         reason = gate(tray_clear)
         if reason:
-            self.error = reason
-            self.done.set()
+            self.fail(reason)
             return
+        self.evidence = evidence
         if self.started is None:
             self.started = now
         self.frames += 1
@@ -336,11 +348,34 @@ class LastSeen:
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
 
 
-def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def private_dir(path: Path) -> None:
+    """A folder only its owner can open (tray pictures, initials, notes)."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """A whole file or the old one, never half of one, and on the disk before
+    this returns (a power cut must not lose a signed count); only the owner
+    can read it."""
+    path = Path(path)
+    private_dir(path.parent)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    if os.name == "posix":  # the rename itself, too
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+
+
+def _write_json(path: Path, data) -> None:
+    write_private(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 class SessionStore:
@@ -398,9 +433,52 @@ class SessionStore:
                 continue
         return sorted(out, key=lambda s: (s.get("created_at", ""), s.get("session_id", "")))
 
-    def latest(self, kit: str | None = None, statuses: tuple = STATUSES) -> dict | None:
-        found = [s for s in self.sessions() if s.get("status") in statuses and (kit is None or s.get("kit_name") == kit)]
+    def latest(self, kit: str | None = None, statuses: tuple = STATUSES, max_age_s: float | None = None) -> dict | None:
+        """The newest such session; with `max_age_s`, only one begun that recently."""
+        found = [s for s in self.sessions() if s.get("status") in statuses and (kit is None or s.get("kit_name") == kit)
+                 and (max_age_s is None or age_s(s) <= max_age_s)]
         return found[-1] if found else None
+
+
+def age_s(session: dict, now: float | None = None) -> float:
+    """Seconds since the session was begun; endless when that cannot be read."""
+    try:
+        begun = datetime.datetime.fromisoformat(session["created_at"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return float("inf")
+    return (time.time() if now is None else now) - begun
+
+
+# ------------------------------------------------------------------ sign-off
+
+def check_initials(text: str, rule: str) -> str:
+    """Initials as `sankalpa count` sends them ("AB/CD"), checked again here
+    against `count_signoff`: whoever asks, a count is not confirmed without
+    the initials the facility asks for. ValueError says what is wrong."""
+    groups = [g.strip().upper() for g in text.split("/") if g.strip()]
+    if len(groups) > 3 or any(not g.isalpha() or len(g) > 4 for g in groups):
+        raise ValueError("initials are 1-4 letters each, at most three people's, e.g. AB/CD")
+    if rule == "single" and not groups:
+        raise ValueError("initials are needed")
+    if rule == "dual" and len(set(groups)) < 2:
+        raise ValueError("two different people's initials are needed, e.g. AB/CD")
+    return "/".join(groups)
+
+
+def capture_digest(capture: dict) -> str:
+    """What was counted, as one checksum (SHA-256): the person confirms the
+    count they were shown, not one taken meanwhile, and a signed count that
+    was changed afterwards is noticed. What confirming adds is left out."""
+    body = {k: v for k, v in capture.items() if k not in ("confirmed_at", "resolution_notes")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def check_signed(session: dict) -> None:
+    """ValueError when the locked pre-op count is not the one that was signed."""
+    signed = [s for s in session.get("sign_offs", []) if s.get("phase") == "pre" and s.get("capture_sha256")]
+    if signed and signed[-1]["capture_sha256"] != capture_digest(session.get("pre_op") or {}):
+        raise ValueError(f"the pre-op count of {session['session_id']} was changed after it was signed: "
+                         "do not use it, rely on the manual count")
 
 
 def recount(capture: dict, pre: dict[str, int] | None = None) -> dict:
@@ -431,6 +509,7 @@ def record_post(session: dict, capture: dict) -> dict:
     if session["status"] not in (PRE_LOCKED, DISCREPANCY):
         raise ValueError(f"session {session['session_id']} is {session['status']}: "
                          + ("lock the pre-op count first" if session["status"] == OPEN else "it is closed"))
+    check_signed(session)
     attempt = {**capture, "attempt": len(session["post_op_attempts"]) + 1, "resolution_notes": [], "confirmed_at": None}
     recount(attempt, session["pre_op"]["counts"])
     session["post_op_attempts"].append(attempt)
@@ -471,18 +550,26 @@ def blockers(session: dict, phase: str, note: str = "", override_overlap: bool =
 
 
 def confirm(session: dict, phase: str, initials: str = "", note: str = "", override_overlap: bool = False,
-            now: float | None = None) -> dict:
+            now: float | None = None, seen: str | None = None) -> dict:
     """A person confirmed the count (`sankalpa confirm`): only now does the
-    session become PRE_LOCKED or RECONCILED. Refused while anything blocks it."""
+    session become PRE_LOCKED or RECONCILED. Refused while anything blocks
+    it, or when the count is no longer the one they were shown (`seen`, its
+    `capture_digest`)."""
     problems = blockers(session, phase, note, override_overlap)
     if problems:
         raise ValueError("; ".join(problems))
+    if phase == "post":
+        check_signed(session)
+    digest = capture_digest(current(session, phase))
+    if seen is not None and seen != digest:
+        raise ValueError("the count changed after it was shown to you: count again, and confirm that one")
     now = time.time() if now is None else now
     capture = current(session, phase)
     capture["confirmed_at"] = now_iso(now)
     sign = {"phase": phase, "confirmed_at": now_iso(now), "initials": initials.strip() or None,
             "attempt": capture.get("attempt"), "override_overlap": bool(override_overlap and capture.get("overlaps")),
-            "note": note.strip() or None, "statement": "confirmed by staff alongside the manual count"}
+            "note": note.strip() or None, "statement": "confirmed by staff alongside the manual count",
+            "capture_sha256": digest}
     if note.strip() and phase == "post":
         capture["resolution_notes"].append({"at": now_iso(now), "kind": "note", "text": note.strip(), "initials": sign["initials"]})
     session["sign_offs"].append(sign)
@@ -530,6 +617,7 @@ def summary_lines(session: dict, phase: str, names: dict[str, str]) -> list[str]
         d = capture["diff"]
         head = "MATCHES the pre-op count" if d["balanced"] else "DISCREPANCY"
         lines.append(f"POST-OP scan {capture['attempt']}: {head} ({d['post_total']} seen, {d['pre_total']} at pre-op)")
+        lines.append(f"  compared with the pre-op count of {session['pre_op'].get('confirmed_at') or '?'} ({session['kit_name']})")
         lines += [f"  MISSING {n} \u00d7 {name(i)}" for i, n in d["missing"].items()]
         lines += [f"  EXTRA {n} \u00d7 {name(i)}" for i, n in d["extra"].items()]
         lines += [f"  matched {n} \u00d7 {name(i)}" for i, n in d["matched"].items()]

@@ -109,6 +109,9 @@ tracker_aruco_marker_mm = 40.0
 
 # Camera mode never sends pictures anywhere. Also keep this off for the screen mode.
 tracker_ask_model = false
+
+# Two people's initials on every count, when your facility uses dual sign-off.
+count_signoff = "dual"
 ```
 
 To find the camera: run `ls /dev/video*`, then try `sankalpa track --source /dev/video0 pen` with a pen in view. A
@@ -416,6 +419,9 @@ mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understoo
 | Two boxes on one instrument | The instrument is partly hidden, or glare splits it | Re-position it; report it if it persists |
 | Count changes while nobody touches the tray | Items at the edge of view, moving shadows, flickering light | Keep everything well inside the view; steady the lighting |
 | Stays on `HANDS IN FRAME` | A glove, sleeve or arm is at the edge of the view | Move fully out of the camera's view |
+| "CAMERA LOST", a black camera window | The camera gave no new picture (cable, power, network) | Check it; Sankalpa opens it again by itself. A count being taken is given up: count again |
+| "no pre-op count was locked in the last 24 hours" | The newest locked count is older, so probably another case's | Check the date it names; only if it is this case's, add `--session ID` |
+| "the count changed after it was shown to you" | A recount or correction came while the question was open | Count again and confirm that one |
 | Tracking stopped by itself | `tracker_timeout_s` was reached | Raise it (Part 2.3); say "track the instruments" again |
 | The first count of the day is slow | The checker is loading its model | Run `sankalpa track --warm` at the start of the day |
 
@@ -475,8 +481,10 @@ These reports are how the trial is evaluated and how the settings get tuned.
 
 ## Part 11 — Privacy and data
 
-- In camera mode, **pictures never leave the workstation**. Sankalpa ignores any setting that would send them out, so
-  it cannot send them even if misconfigured.
+- In camera mode, the tracker's **pictures never leave the workstation**, whatever the settings say.
+- Other requests ("open …", a question) send a picture of the **screen** to a cloud model. Because the camera window
+  shows the tray, Sankalpa refuses them while the camera is on: say "clear focus" first. Do not start the camera while
+  such a request is still running, and keep patient data off the screen when you make one.
 - Speech is turned into text on the workstation itself.
 - The instrument library stores **pictures of instruments only**. Keep patients, faces, screens with patient data and
   paperwork **out of the camera's view**, so that no such picture is stored when an instrument is taught or corrected.
@@ -484,6 +492,12 @@ These reports are how the trial is evaluated and how the settings get tuned.
 - Count sessions keep a picture of the tray and of each instrument for every count, in `state/counts/` on the
   workstation, with the initials and notes entered. Keep them, archive them or delete them according to your
   facility's records policy; Sankalpa never deletes them by itself.
+- Everything in `state/` can be read only by the workstation account that runs Sankalpa. Anyone using that account can
+  read and change it, so give the workstation its own account with a password, **encrypt its disk**, and encrypt
+  backups.
+- A sign-off keeps a checksum of the count that was confirmed. If the locked pre-op count is changed afterwards, the
+  closing count is refused. This finds accidents and simple edits; it is not a digital signature.
+- Initials are typed, not checked against a login: they do not prove who confirmed.
 
 ---
 

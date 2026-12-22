@@ -26,7 +26,6 @@ tests/test_tracker.py.
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
@@ -108,11 +107,21 @@ def read_sidecar(path: Path) -> dict:
 # ------------------------------------------------------------------ the registry
 
 def _write_json(path: Path, data) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    from counts import write_private
+
+    write_private(Path(path), (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _write_arrays(path: Path, save, *args, **arrays) -> None:
+    """np.save / np.savez_compressed, whole or not at all: half an embedding
+    file would keep the tracker from starting."""
+    import io
+
+    from counts import write_private
+
+    data = io.BytesIO()
+    save(data, *args, **arrays)
+    write_private(path, data.getvalue())
 
 
 class Registry:
@@ -160,7 +169,7 @@ class Registry:
         self,
         name: str,
         aliases: list[str] | None = None,
-        default_tray_count: int = 1,
+        default_tray_count: int | None = 1,
         kit: str | None = None,
         expected_length_mm: float | None = None,
     ) -> dict:
@@ -192,7 +201,8 @@ class Registry:
                 alias = alias.strip()
                 if alias and alias.lower() not in (a.lower() for a in record["spoken_aliases"]):
                     record["spoken_aliases"].append(alias)
-            record["default_tray_count"] = max(0, int(default_tray_count))
+            if default_tray_count is not None:  # not said (by voice): what it was stays
+                record["default_tray_count"] = max(0, int(default_tray_count))
             if expected_length_mm is not None:
                 record["expected_length_mm"] = float(expected_length_mm)
             self.add_to_kit(record["instrument_id"], kit, save=False)
@@ -243,7 +253,7 @@ class Registry:
         with self.lock:
             path = self.dir(instrument_id) / "vpe.npy"
             path.parent.mkdir(parents=True, exist_ok=True)
-            np.save(path, l2n(np.asarray(vpe, dtype=np.float32).reshape(-1)))
+            _write_arrays(path, np.save, l2n(np.asarray(vpe, dtype=np.float32).reshape(-1)))
             record = self.data["instruments"][instrument_id]
             record["embeddings"]["vpe"] = str(path.relative_to(self.root))
             record["updated_at"] = now_iso()
@@ -278,7 +288,7 @@ class Registry:
             folder = self.dir(instrument_id)
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / "verifier.npz"
-            np.savez_compressed(path, full=bank["full"], tip=bank["tip"])
+            _write_arrays(path, np.savez_compressed, full=bank["full"], tip=bank["tip"])
             record["embeddings"]["verifier"] = str(path.relative_to(self.root))
             if crops is not None:
                 import cv2
@@ -554,7 +564,12 @@ def verdict(scores: list[tuple[str, float]], floor: float = 0.6, margin: float =
 
 class Dinov2Embedder:
     """DINOv2 ViT-S/14 (torch.hub, frozen): one L2-normalised vector per
-    picture. Loaded on first use, off the live loop; ~22M parameters."""
+    picture. Loaded on first use, off the live loop; ~22M parameters.
+
+    torch.hub runs the repository's code, so it is pinned to one commit: a
+    later change to that repository never runs here by itself."""
+
+    REPO = "facebookresearch/dinov2:7764ea0f912e53c92e82eb78a2a1631e92725fc8"
 
     MEAN = np.array([0.485, 0.456, 0.406], np.float32)
     STD = np.array([0.229, 0.224, 0.225], np.float32)
@@ -568,7 +583,8 @@ class Dinov2Embedder:
         if self.model is None:
             import torch
 
-            model = torch.hub.load("facebookresearch/dinov2", self.name, trust_repo=True, verbose=False)
+            # skip_validation: torch.hub only takes a branch or tag head as valid.
+            model = torch.hub.load(self.REPO, self.name, trust_repo=True, skip_validation=True, verbose=False)
             self.model = model.eval()
         return self.model
 

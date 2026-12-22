@@ -197,8 +197,10 @@ impl CountArgs {
 }
 
 /// The daemon's `count_confirm` message: sent only after a person confirmed.
-pub fn confirm_message(session: &str, phase: &str, initials: &str, note: Option<&str>, override_overlap: bool) -> Value {
-    let mut m = json!({"cmd": "count_confirm", "session": session, "phase": phase, "initials": initials});
+/// `seen` is the checksum of the count they were shown (the count reply's):
+/// the daemon refuses when the count is another one by now.
+pub fn confirm_message(session: &str, phase: &str, initials: &str, seen: &str, note: Option<&str>, override_overlap: bool) -> Value {
+    let mut m = json!({"cmd": "count_confirm", "session": session, "phase": phase, "initials": initials, "seen": seen});
     if let Some(note) = note {
         m["note"] = json!(note);
     }
@@ -319,6 +321,9 @@ pub struct SignOffRecord {
     pub note: Option<String>,
     #[serde(default)]
     pub statement: String,
+    /// The checksum of the count that was signed (src/counts.py capture_digest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -455,7 +460,11 @@ fn ask_person(title: &str, question: &str, initials: Option<SignOff>) -> Option<
 
 fn run_count(args: &CountArgs) -> i32 {
     let cfg = Config::load();
-    let rule = SignOff::parse(&cfg.count_signoff).unwrap_or(SignOff::Optional);
+    // A misspelt rule is an error, never fewer initials than were asked for.
+    let Some(rule) = SignOff::parse(&cfg.count_signoff) else {
+        say(args, &cfg, "Count not taken", &format!("count_signoff = {:?} in config/listener.toml: optional, single or dual", cfg.count_signoff), true);
+        return 2;
+    };
     // Initials given on the command line are checked before anything is counted.
     let given = match args.initials.as_deref().map(|i| parse_initials(i, rule)) {
         Some(Err(error)) => {
@@ -514,7 +523,7 @@ fn run_count(args: &CountArgs) -> i32 {
             }
         },
     };
-    let done = track::send(&confirm_message(&session, &phase, &initials, args.note.as_deref(), args.override_overlap), true);
+    let done = track::send(&confirm_message(&session, &phase, &initials, reply["seen"].as_str().unwrap_or_default(), args.note.as_deref(), args.override_overlap), true);
     if done["ok"].as_bool() != Some(true) {
         say(args, &cfg, "Not confirmed", done["error"].as_str().unwrap_or("see state/tracker.log"), true);
         return 1;
@@ -628,12 +637,12 @@ mod tests {
     #[test]
     fn the_confirmation_is_its_own_message() {
         assert_eq!(
-            confirm_message("S1", "pre", "AB/CD", None, false),
-            json!({"cmd": "count_confirm", "session": "S1", "phase": "pre", "initials": "AB/CD"})
+            confirm_message("S1", "pre", "AB/CD", "c0", None, false),
+            json!({"cmd": "count_confirm", "session": "S1", "phase": "pre", "initials": "AB/CD", "seen": "c0"})
         );
         assert_eq!(
-            confirm_message("S1", "post", "", Some("found under drape"), true),
-            json!({"cmd": "count_confirm", "session": "S1", "phase": "post", "initials": "", "note": "found under drape", "override_overlap": true})
+            confirm_message("S1", "post", "", "c1", Some("found under drape"), true),
+            json!({"cmd": "count_confirm", "session": "S1", "phase": "post", "initials": "", "seen": "c1", "note": "found under drape", "override_overlap": true})
         );
         let reply = json!({"summary": ["PRE-OP: 3 items seen (general_laparotomy)", "  2 × Kocher clamp"]});
         let q = question(&reply, "pre");

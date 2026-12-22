@@ -116,6 +116,10 @@ tracker_consensus_window_s = 1.5
 tracker_consensus_min_ratio = 0.70
 tracker_consensus_max_gap = 2
 
+# How many instruments a tray can hold. A count with more things in view than
+# this is refused, never cut short.
+tracker_count_max_boxes = 60
+
 # Hands: the detector also looks for hands. A counted thing under a hand is
 # HELD; the state changes only after tracker_hand_debounce_frames frames in a
 # row (or tracker_hand_debounce_s seconds). TRAY CLEAR shows once no hand has
@@ -163,5 +167,6 @@ tracker_count_verify_wait_s = 8.0
 tracker_overlap_area_ratio = 1.6
 tracker_overlap_solidity_drop = 0.2
 # Who confirms a count (sankalpa confirm): "optional" initials, "single"
-# (initials required) or "dual" (two people's initials, "AB/CD").
+# (initials required) or "dual" (two people's initials, "AB/CD"). The tracker
+# checks it too: anything else written here, and no count can be confirmed.
 count_signoff = "optional"

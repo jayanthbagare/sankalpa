@@ -323,6 +323,8 @@ pub fn parse(text: &str) -> Option<Request> {
 }
 
 /// One message to the daemon and its answer; None when no daemon listens.
+/// One that listens but gives no answer (in time) is an error, not None: the
+/// message may have been acted on, so it must not be sent again.
 pub fn ask(message: &Value, timeout: Duration) -> Option<Value> {
     let line = message.to_string() + "\n";
     let mut reply = String::new();
@@ -333,7 +335,7 @@ pub fn ask(message: &Value, timeout: Duration) -> Option<Value> {
         let mut stream = std::os::unix::net::UnixStream::connect(path).ok()?;
         stream.set_read_timeout(Some(timeout)).ok()?;
         stream.write_all(line.as_bytes()).ok()?;
-        BufReader::new(stream).read_line(&mut reply).ok()?;
+        let _ = BufReader::new(stream).read_line(&mut reply);
     }
     #[cfg(not(unix))]
     {
@@ -341,9 +343,9 @@ pub fn ask(message: &Value, timeout: Duration) -> Option<Value> {
         let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
         stream.set_read_timeout(Some(timeout)).ok()?;
         stream.write_all(line.as_bytes()).ok()?;
-        BufReader::new(stream).read_line(&mut reply).ok()?;
+        let _ = BufReader::new(stream).read_line(&mut reply);
     }
-    serde_json::from_str(&reply).ok()
+    Some(serde_json::from_str(&reply).unwrap_or_else(|_| json!({"ok": false, "error": "the tracker gave no answer; see state/tracker.log"})))
 }
 
 /// Start the daemon and wait until it answers.
@@ -352,10 +354,7 @@ pub fn start_daemon() -> Result<(), String> {
     if !python.is_file() {
         return Err(format!("the tracker is not installed: {} is missing (see README)", python.display()));
     }
-    let dir = paths::state_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tracker.log"));
-    let log = log.map_err(|err| format!("state/tracker.log: {err}"))?;
+    let log = paths::open_log("tracker.log").map_err(|err| format!("state/tracker.log: {err}"))?;
     let mut cmd = Command::new(python);
     cmd.arg("-u").arg(paths::tracker_script()).arg("--daemon").stdin(Stdio::null());
     // The daemon shows its boxes with `sankalpa overlay`: this program.
@@ -372,6 +371,23 @@ pub fn start_daemon() -> Result<(), String> {
     Err("the tracker daemon did not start; see state/tracker.log".into())
 }
 
+/// Whether a camera is being tracked now, its picture in a window on the screen.
+pub fn camera_on() -> bool {
+    ask(&json!({"cmd": "status"}), Duration::from_secs(3)).is_some_and(|s| s["camera"].as_bool() == Some(true))
+}
+
+/// The answer to `message` when no daemon runs. Stopping what does not run is
+/// done; correcting, counting or finding something did not happen, and must
+/// not be reported as if it had.
+fn not_running(message: &Value) -> Value {
+    match message["cmd"].as_str() {
+        Some("correct" | "snapshot" | "locate" | "count_confirm") => {
+            json!({"ok": false, "running": false, "error": "nothing is being tracked: the tracker is not running"})
+        }
+        _ => json!({"ok": true, "running": false}),
+    }
+}
+
 /// Send `message`, starting the daemon first when `start` and none listens.
 pub fn send(message: &Value, start: bool) -> Value {
     let long = Duration::from_secs(200);
@@ -379,7 +395,7 @@ pub fn send(message: &Value, start: bool) -> Value {
         return reply;
     }
     if !start {
-        return json!({"ok": true, "running": false});
+        return not_running(message);
     }
     match start_daemon() {
         Ok(()) => ask(message, long).unwrap_or_else(|| json!({"ok": false, "error": "the tracker daemon gave no answer"})),
@@ -471,6 +487,16 @@ mod tests {
 
     fn track(names: &[&str]) -> Option<Request> {
         Some(Request::Track(names.iter().map(|n| n.to_string()).collect()))
+    }
+
+    #[test]
+    fn nothing_is_said_to_be_done_without_a_daemon() {
+        for request in [Request::Fix(3), Request::Correct(3, "metz".into()), Request::Snapshot, Request::Locate("metz".into())] {
+            let reply = not_running(&request.message());
+            assert!(reply["ok"] == false && reply["error"].is_string(), "{request:?}: {reply}");
+        }
+        assert_eq!(not_running(&Request::Stop.message())["ok"], true);
+        assert_eq!(not_running(&json!({"cmd": "status"}))["ok"], true);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 (Understanding a spoken request is tested in rs/src/track.rs: cargo test.)
 """
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -889,6 +890,306 @@ class CountPictures(unittest.TestCase):
         self.assertTrue((out[350, 200] == t.GREEN).all())
         self.assertEqual(t.hud_lines(message["hud"])[1:], ["POST-OP SCAN 1: 1 MISSING", cs.HANDS_MESSAGE])
         self.assertEqual(t.ascii_text("A \u2014 B \u00d7 2"), "A - B x 2")
+
+
+class Cap:
+    """A camera that gives `good` pictures and then none."""
+
+    def __init__(self, good):
+        self.good = good
+
+    def isOpened(self):
+        return True
+
+    def get(self, _):
+        return 30.0
+
+    def read(self):
+        import time
+
+        time.sleep(0.01)
+        self.good -= 1
+        return (True, np.zeros((480, 640, 3), np.uint8)) if self.good >= 0 else (False, None)
+
+    def release(self):
+        pass
+
+
+@needs_cv
+class Safety(unittest.TestCase):
+    """What must never pass for a good count, and what must stay private."""
+
+    def setUp(self):
+        import tempfile
+
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.tr = t.Tracker(t.Settings())
+        self.tr.store = cs.SessionStore(self.root / "counts")
+        self.tr.say = lambda *a, **k: None
+        self.tr.send_overlay = lambda *a, **k: None
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def tools(self, n):
+        return [t.Detection("tool", (i * 30.0, 100.0, 20.0, 300.0), 0.9, None, "kocher") for i in range(n)]
+
+    def test_a_full_tray_is_counted_whole(self):
+        self.tr.instruments = ["kocher"]
+        for n in (9, 10, 40):
+            found, _, _ = self.tr.count(self.tools(n), (0, 0, 1920, 1080), True)
+            self.assertEqual(len(found), n)
+
+    def test_more_than_can_be_counted_is_refused(self):
+        self.tr.instruments = ["kocher"]
+        self.tr.aggregator = agg = cs.Aggregator()
+        self.tr.count(self.tools(61), (0, 0, 1920, 1080), True)
+        self.assertTrue(agg.done.is_set())
+        self.assertIsNone(agg.result)
+        self.assertIn("too many", agg.error)
+
+    def test_a_dead_camera_gives_no_old_picture(self):
+        import time
+
+        real, stale = t.open_capture, t.CameraFeed.STALE_S
+        t.open_capture, t.CameraFeed.STALE_S = (lambda source: Cap(3)), 0.2
+        try:
+            feed = t.CameraFeed("/dev/video9")
+            self.assertEqual(feed.grab((0, 0, 640, 480)).shape, (480, 640, 3))
+            time.sleep(0.4)
+            with self.assertRaises(t.CameraLost):
+                feed.grab((0, 0, 640, 480))
+            feed.close()
+        finally:
+            t.open_capture, t.CameraFeed.STALE_S = real, stale
+        self.tr.aggregator = agg = cs.Aggregator()
+        self.tr.lose_camera()
+        self.assertIn("camera", agg.error)
+        self.assertFalse(self.tr.count_snapshot()["ok"])
+
+    def test_the_screen_never_stands_in_for_a_camera(self):
+        grabbed = []
+        real, t.grab_screen = t.grab_screen, grabbed.append
+        try:
+            self.tr.source = "/dev/video9"  # and no feed: it could not be opened
+            with self.assertRaises(t.CameraLost):
+                self.tr.grab((0, 0, 640, 480))
+            self.tr.model, self.tr.active, self.tr.source = object(), True, "/dev/video0"
+            self.tr.ready.set()
+
+            def closed(source):
+                raise RuntimeError("cannot open")
+
+            opened, t.open_capture = t.open_capture, closed
+            try:
+                reply = self.tr.track(["pen"], "/dev/video9", resolve=False)
+            finally:
+                t.open_capture = opened
+                t.LOCAL_ONLY.clear()
+            self.assertEqual((reply["ok"], self.tr.active, self.tr.source), (False, False, "/dev/video0"))
+        finally:
+            t.grab_screen = real
+        self.assertEqual(grabbed, [])
+
+    def test_old_verdicts_do_not_pass_to_new_track_numbers(self):
+        class Registry:
+            data = {"instruments": {}}
+
+        v = t.Verifier(Registry(), t.Settings(), embedder=object())
+        v.results[1] = {"status": "VERIFIED", "instrument_id": "kocher"}
+        started, go = threading.Event(), threading.Event()
+
+        def slow(job):
+            started.set()
+            go.wait(5)
+            return {"status": "VERIFIED", "instrument_id": "kocher"}
+
+        v.run_job = slow
+        done = threading.Event()
+        self.assertTrue(v.submit({"kind": "verify", "track_id": 2, "done": done}))
+        started.wait(5)
+        v.start_over()  # while a job for the old number 2 still runs
+        go.set()
+        self.assertTrue(done.wait(5))
+        self.assertEqual(v.results, {})
+
+    def test_settings_that_cannot_be_read_send_nothing_and_sign_nothing(self):
+        path = self.root / "listener.toml"
+        for text in ("tracker_ask_model = false\nbroken = [", 'tracker_ask_model = "false"'):
+            path.write_text(text)
+            self.assertFalse(t.load_settings(path).ask_model)
+        for text in ("broken = [", 'count_signoff = "duel"'):
+            path.write_text(text)
+            with self.assertRaises(ValueError):
+                t.signoff_rule(path)
+        path.write_text('count_signoff = "dual"')
+        self.assertEqual(t.signoff_rule(path), "dual")
+
+    def test_camera_passwords_are_not_shown(self):
+        self.assertEqual(t.safe_source("rtsp://nurse:p%40ss@10.0.0.5:554/tray?token=abc"), "rtsp://10.0.0.5:554/tray")
+        self.assertEqual(t.safe_source("/dev/video0"), "/dev/video0")
+
+    def pre(self, **kw):
+        s = self.tr.store.new("general_laparotomy", **kw)
+        cs.record_pre(s, capture([item(1, "kocher"), item(2, "metz")]))
+        self.tr.store.save(s)
+        return s
+
+    def confirm(self, s, **kw):
+        rule, t.signoff_rule = t.signoff_rule, lambda: "dual"
+        try:
+            return self.tr.count_confirm({"session": s["session_id"], "phase": "pre", "initials": "AB/CD",
+                                          "seen": cs.capture_digest(s["pre_op"]), **kw})
+        finally:
+            t.signoff_rule = rule
+
+    def test_the_daemon_itself_asks_for_the_initials(self):
+        s = self.pre()
+        for initials in ("", "AB", "AB/ab", "A1/CD"):
+            self.assertFalse(self.confirm(s, initials=initials)["ok"], initials)
+        self.assertEqual(self.confirm(s)["status"], cs.PRE_LOCKED)
+
+    def test_only_the_count_that_was_shown_is_confirmed(self):
+        s = self.pre()
+        shown = cs.capture_digest(s["pre_op"])
+        again = self.tr.store.load(s["session_id"])
+        cs.record_pre(again, capture([item(1, "kocher")]))  # a recount, while the question is on screen
+        self.tr.store.save(again)
+        reply = self.confirm(s, seen=shown)
+        self.assertIn("changed after it was shown", reply["error"])
+        self.assertFalse(self.confirm(s, seen="")["ok"])
+        self.assertEqual(self.tr.store.load(s["session_id"])["status"], cs.OPEN)
+
+    def test_a_signed_count_changed_later_is_noticed(self):
+        s = self.pre()
+        self.confirm(s)
+        s = self.tr.store.load(s["session_id"])
+        cs.check_signed(s)
+        s["pre_op"]["counts"]["kocher"] = 0
+        with self.assertRaises(ValueError):
+            cs.record_post(s, capture([item(5, "metz")]))
+
+    def test_an_old_session_is_not_taken_for_this_case(self):
+        import time
+
+        self.pre(now=time.time() - 3 * 86400)
+        self.assertIsNone(self.tr.store.latest(max_age_s=cs.SESSION_MAX_AGE_S))
+        new = self.pre()
+        self.assertEqual(self.tr.store.latest(max_age_s=cs.SESSION_MAX_AGE_S)["session_id"], new["session_id"])
+
+    def test_last_seen_does_not_cross_from_one_case_to_the_next(self):
+        self.tr.last_seen.update("kocher", 100.0, (0, 0, 5, 5), FRAME)
+        self.tr.last_seen.update("metz", 200.0, (0, 0, 5, 5), FRAME)
+        self.tr.last_seen_in({"session_id": "S2", "last_seen": {}}, since=150.0)
+        self.assertEqual(set(self.tr.last_seen.map), {"metz"})
+
+    @unittest.skipIf(t.IS_WINDOWS, "POSIX permissions")
+    def test_records_are_for_their_owner_only(self):
+        import os
+
+        s = self.pre()
+        path = self.tr.store.path(s["session_id"])
+        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+        old = self.root / "old"
+        old.mkdir()
+        (old / "x.log").write_text("x")
+        (old / "x.log").chmod(0o644)
+        umask = os.umask(0o022)
+        try:
+            t.lock_down(old)
+        finally:
+            os.umask(umask)
+        self.assertEqual(((old / "x.log").stat().st_mode & 0o777, old.stat().st_mode & 0o777), (0o600, 0o700))
+
+    def test_ten_tools_then_nine_from_picture_to_sign_off(self):
+        """The whole count, all but the detector and DINOv2: ten tools are
+        locked, one goes, and the closing count says which."""
+        import time
+
+        class Checker:
+            """Tier B that knows every tool for a Kocher."""
+
+            def embed(self, images):
+                return np.stack([np.ones(4, np.float32) / 2 for _ in images])
+
+        tr = self.tr
+        tr.registry = ins.Registry(self.root / "instruments")
+        kocher = tr.registry.add_instrument("Kocher clamp")["instrument_id"]
+        tr.registry.append_prototype(kocher, np.ones(4), np.ones(4))
+        tr.verifier = t.Verifier(tr.registry, tr.settings, embedder=Checker())
+        tr.model, tr.active, tr.instruments = object(), True, [kocher]
+        tr.started = time.monotonic() - 60
+        tr.ready.set()
+        tr.ensure_kit_tracking = lambda kit, source: None
+        region, image = (0.0, 0.0, 1280.0, 480.0), np.full((480, 1280, 3), 90, np.uint8)
+        there, running = list(range(10)), threading.Event()
+        running.set()
+
+        def loop():
+            while running.is_set():
+                found = []
+                for i in list(there):
+                    x = 20.0 + i * 120
+                    outline = np.array([[x, 100], [x + 40, 100], [x + 25, 400], [x + 15, 400]])
+                    found.append(t.Detection("Kocher clamp", (x, 100.0, 40.0, 300.0), 0.9, None, kocher, outline))
+                tr.last_frame = (image, region)
+                tr.count(found, region, True)
+                time.sleep(0.03)
+
+        thread = threading.Thread(target=loop, daemon=True)
+        thread.start()
+        rule, t.signoff_rule = t.signoff_rule, lambda: "dual"
+        try:
+            time.sleep(1.8)
+            pre = tr.count_phase({"phase": "pre"})
+            self.assertEqual((pre.get("error"), pre.get("total"), pre.get("blockers")), (None, 10, []))
+            sign = {"session": pre["session_id"], "initials": "AB/CD"}
+            self.assertEqual(tr.count_confirm({**sign, "phase": "pre", "seen": pre["seen"]})["status"], cs.PRE_LOCKED)
+            there.remove(4)
+            time.sleep(1.8)
+            post = tr.count_phase({"phase": "post"})
+            self.assertEqual((post["total"], post["diff"]["missing"], post["status"]), (9, {"Kocher clamp": 1}, cs.DISCREPANCY))
+            self.assertFalse(tr.count_confirm({**sign, "phase": "post", "seen": post["seen"]})["ok"])
+            there.append(4)
+            time.sleep(1.8)
+            again = tr.count_phase({"phase": "recount"})
+            self.assertEqual((again["total"], again["diff"]["balanced"], again["blockers"]), (10, True, []))
+            self.assertFalse(tr.count_confirm({**sign, "phase": "post", "seen": post["seen"]})["ok"])  # the earlier scan
+            self.assertEqual(tr.count_confirm({**sign, "phase": "post", "seen": again["seen"]})["status"], cs.RECONCILED)
+        finally:
+            t.signoff_rule = rule
+            running.clear()
+            thread.join(5)
+        session = tr.store.load(pre["session_id"])
+        self.assertTrue(all((tr.store.root / it["thumbnail"]).is_file() for it in session["pre_op"]["items"]))
+
+    def test_a_silent_client_holds_up_no_one_and_junk_is_refused(self):
+        import json
+        import socket
+
+        work, leave = threading.Lock(), threading.Event()
+
+        def ask(line):
+            a, b = socket.socketpair()
+            threading.Thread(target=t.handle, args=(b, self.tr, work, leave), daemon=True).start()
+            if line is None:
+                return a
+            with a:
+                a.settimeout(5)
+                a.sendall(line)
+                return json.loads(a.makefile().readline())
+
+        silent = ask(None)
+        with work:  # a count is being taken
+            self.assertTrue(ask(b'{"cmd": "status"}\n')["ok"])
+            self.assertTrue(ask(b'{"cmd": "stop"}\n')["ok"])
+        for junk in (b"[]\n", b"nonsense\n", b"x" * (t.MAX_REQUEST + 1)):
+            self.assertFalse(ask(junk)["ok"])
+        silent.close()
+        self.assertFalse(leave.is_set())
+        self.assertTrue(ask(b'{"cmd": "quit"}\n')["ok"])
+        self.assertTrue(leave.wait(2))
 
 
 if __name__ == "__main__":

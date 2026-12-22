@@ -161,6 +161,9 @@ class Settings:
     timeout_s: float = 300.0
     idle_exit_s: float = 1800.0
     max_boxes: int = 6
+    # The same while enrolled instruments are tracked: a whole tray. A count
+    # with more things in view than this is refused, never cut short.
+    count_max_boxes: int = 60
     # Ask the model in config/config.toml when the detector finds nothing.
     ask_model: bool = True
     ask_after_s: float = 1.5
@@ -219,8 +222,16 @@ def load_settings(path: Path = CONFIG_PATH) -> Settings:
     s = Settings()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except FileNotFoundError:
         return s
+    except Exception as exc:
+        # What the file says about sending screenshots is not known: none is sent.
+        log(f"{path} cannot be read ({exc}): defaults, and the model is never asked")
+        s.ask_model = False
+        return s
+    if not isinstance(data.get("tracker_ask_model", True), bool):
+        log("tracker_ask_model is neither true nor false: the model is never asked")
+        s.ask_model = False
     for key in s.__dataclass_fields__:
         value = data.get(f"tracker_{key}")
         kind = type(getattr(s, key))
@@ -230,6 +241,61 @@ def load_settings(path: Path = CONFIG_PATH) -> Settings:
             continue
         setattr(s, key, kind(value))
     return s
+
+
+def signoff_rule(path: Path = CONFIG_PATH) -> str:
+    """`count_signoff`: "optional", "single" or "dual". ValueError when it
+    cannot be told: a count is then not confirmed, rather than confirmed
+    with fewer initials than the facility asks for."""
+    try:
+        word = tomllib.loads(path.read_text(encoding="utf-8")).get("count_signoff", "optional")
+    except FileNotFoundError:
+        return "optional"
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"config/listener.toml cannot be read, so who must sign is not known: {exc}") from None
+    # The same words rs/src/count.rs SignOff::parse takes.
+    known = {"": "optional", "optional": "optional", "none": "optional", "single": "single", "one": "single",
+             "dual": "dual", "two": "dual", "double": "dual"}
+    rule = known.get(str(word).strip().lower())
+    if rule is None:
+        raise ValueError(f"count_signoff = {word!r} in config/listener.toml: optional, single or dual")
+    return rule
+
+
+def safe_source(source: str) -> str:
+    """A video source as it may be logged and shown: a camera's address
+    without its user name, password or access token."""
+    return re.sub(r"(://[^?]*)\?.*$", r"\1", re.sub(r"://[^/]*@", "://", source or ""))
+
+
+def fetch(url: str, path: Path, sha256: str) -> None:
+    """Download a file whole, and only the very file expected."""
+    import hashlib
+    import urllib.request
+
+    with urllib.request.urlopen(url, timeout=60) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise RuntimeError(f"{path.name}: the download is not the expected file")
+    part = path.with_suffix(path.suffix + ".part")
+    part.write_bytes(data)
+    os.replace(part, path)
+
+
+def lock_down(folder: Path) -> None:
+    """state/ (tray pictures, initials, notes, transcripts, logs) for its
+    owner only: what this process writes from now on, and what is there."""
+    os.umask(0o077)
+    if IS_WINDOWS:
+        return  # the user profile's own access list
+    folder.mkdir(parents=True, exist_ok=True)
+    for root, _, files in os.walk(folder):
+        for path in [root, *(os.path.join(root, f) for f in files)]:
+            try:
+                if not os.path.islink(path):
+                    os.chmod(path, os.stat(path).st_mode & 0o700)
+            except OSError as exc:
+                log(f"permissions of {path}: {exc}")
 
 
 # ------------------------------------------------------------------ pure parts
@@ -580,14 +646,23 @@ def open_capture(source: str):
     else:
         cap = cv2.VideoCapture(s)
     if not cap.isOpened():
-        raise RuntimeError(f"cannot open video source {source!r}")
+        raise RuntimeError(f"cannot open video source {safe_source(source)!r}")
     return cap
+
+
+class CameraLost(RuntimeError):
+    """No new picture from the camera: nothing may be counted."""
 
 
 class CameraFeed:
     """The newest frame of a camera, stream or file, read on its own thread,
     so a slow detector never makes the picture lag (a stream is not left to
-    buffer old frames). A file plays at its own rate and loops."""
+    buffer old frames). A file plays at its own rate and loops. A camera that
+    stops giving pictures is an error after `STALE_S`, never its last picture
+    again (a count would be taken of a tray that is no longer so), and it is
+    opened again when it comes back."""
+
+    STALE_S = 1.5
 
     def __init__(self, source: str):
         import cv2
@@ -598,31 +673,52 @@ class CameraFeed:
         fps = self.cap.get(cv2.CAP_PROP_FPS) or 0.0
         self.frame_s = 1.0 / fps if self.is_file and 1.0 <= fps <= 240.0 else 0.0
         self.frame = None
+        self.frame_at = 0.0
         self.lock = threading.Lock()
         self.running = True
         self.got = threading.Event()
         threading.Thread(target=self._read, name="camera", daemon=True).start()
         if not self.got.wait(10):
             self.close()
-            raise RuntimeError(f"no frame from {source!r}")
+            raise RuntimeError(f"no frame from {safe_source(source)!r}")
 
     def _read(self) -> None:
         import cv2
 
+        retried = time.monotonic()
+        rewound = False
         while self.running:
             t0 = time.monotonic()
             ok, frame = self.cap.read()
             if not ok:
-                if self.is_file:
+                if self.is_file and not rewound:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    rewound = True
                     continue
                 time.sleep(0.05)
+                if not self.is_file and self.stale() and t0 - retried > 2.0:
+                    retried = t0
+                    self.reopen()
                 continue
+            rewound = False
             with self.lock:
-                self.frame = frame
+                self.frame, self.frame_at = frame, time.monotonic()
             self.got.set()
             if self.frame_s:
                 time.sleep(max(0.0, self.frame_s - (time.monotonic() - t0)))
+
+    def reopen(self) -> None:
+        try:
+            self.cap.release()
+            self.cap = open_capture(self.source)
+        except Exception:
+            pass  # not back yet: read() goes on failing, and it is tried again
+        if not self.running:
+            self.cap.release()  # closed meanwhile: do not leave the camera on
+
+    def stale(self) -> bool:
+        with self.lock:
+            return time.monotonic() - self.frame_at > self.STALE_S
 
     def size(self) -> Box:
         with self.lock:
@@ -634,6 +730,8 @@ class CameraFeed:
             return self.frame
 
     def grab(self, region: Box):
+        if self.stale():
+            raise CameraLost("the camera gives no new picture")
         frame = self.latest()
         x, y, w, h = (int(round(v)) for v in region)
         return frame[max(0, y) : y + h, max(0, x) : x + w]
@@ -957,6 +1055,7 @@ class Verifier:
         self.jobs: queue.Queue = queue.Queue(maxsize=4)
         self.results: dict[int, dict] = {}
         self.pending: set[int] = set()
+        self.epoch = 0  # bumps when the track numbers start over
         self.banks: dict = {}
         self.expected: dict = {}
         self.lock = threading.Lock()
@@ -972,6 +1071,22 @@ class Verifier:
                     self.banks[instrument_id] = bank
                     self.expected[instrument_id] = record.get("expected_length_mm")
 
+    def start_over(self) -> None:
+        """The track numbers begin again at 1: what was known of the old
+        number 3 says nothing about the new one."""
+        with self.lock:
+            self.epoch += 1
+            self.results, self.pending = {}, set()
+
+    def forget(self, track_id: int) -> None:
+        with self.lock:
+            self.results.pop(track_id, None)
+
+    def busy(self, track_id: int) -> bool:
+        """Whether a job for that track would be refused now (so its crop need not be cut)."""
+        with self.lock:
+            return track_id in self.pending or self.jobs.full()
+
     def submit(self, job: dict) -> bool:
         """Queue a job; False when one for that track is waiting or the queue is full."""
         tid = job["track_id"]
@@ -979,6 +1094,7 @@ class Verifier:
             if tid in self.pending and job["kind"] == "verify":
                 return False
             self.pending.add(tid)
+            job["epoch"] = self.epoch
         try:
             self.jobs.put_nowait(job)
             return True
@@ -1028,8 +1144,10 @@ class Verifier:
                           "reason": f"{type(exc).__name__}: {exc}"}
             result.update(at=time.monotonic(), box=job.get("box"))
             with self.lock:
-                self.results[tid] = result
-                self.pending.discard(tid)
+                if job.get("epoch", self.epoch) == self.epoch:
+                    if tid >= 0:  # an enrolment's own views are no track
+                        self.results[tid] = result
+                    self.pending.discard(tid)
             done = job.get("done")
             if done is not None:
                 done.set()
@@ -1037,6 +1155,7 @@ class Verifier:
 
 # ------------------------------------------------------------------ asking the model
 
+VITTRACK_SHA256 = "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d"
 VITTRACK_URL = (
     "https://github.com/opencv/opencv_zoo/raw/main/models/object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx"
 )
@@ -1225,6 +1344,11 @@ class Tracker:
         self.count_state: dict | None = None
         self.count_lock = threading.Lock()
         self.last_seen = cs.LastSeen()
+        self.last_seen_of: str | None = None  # the session it belongs to
+        # A session is read, changed and written by several threads (a tap, a
+        # voice correction, a confirmation): one at a time.
+        self.session_lock = threading.RLock()
+        self.camera_lost = False
         self.notice: tuple[str, float] = ("", 0.0)
         self.norms: dict[str, dict | None] = {}
 
@@ -1241,7 +1365,9 @@ class Tracker:
         try:
             import torch
             from ultralytics import YOLOE
+            from ultralytics.utils.events import events
 
+            events.enabled = False  # ultralytics' own usage reports: nothing leaves this computer
             t0 = time.perf_counter()
             MODELS_DIR.mkdir(parents=True, exist_ok=True)
             os.chdir(MODELS_DIR)  # the text encoder is downloaded next to the model
@@ -1373,13 +1499,18 @@ class Tracker:
         if self.flow is not None and self.flow.phase != "test":
             self.flow = None  # a new request ends an enrolment
         with self.lock:
+            before = self.source
             if source is not None:
                 self.source = source
+            self.count_state = None  # its boxes' numbers mean nothing to the new tracking
             if self.camera:
                 LOCAL_ONLY.set()  # before any frame of it is read
                 try:
                     self.open_source()  # a camera that cannot be opened is said now
                 except Exception as exc:
+                    # What was tracked before has lost its camera to the attempt.
+                    self.source = before
+                    self.stop()
                     return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             self.bind(names, instruments)
             self.names = list(names)
@@ -1387,12 +1518,12 @@ class Tracker:
             self.generation += 1
             self.active = True
             self.started = self.last_use = time.monotonic()
-        where = f"camera {self.source!r}, local only" if self.camera else "the screen"
+        where = f"camera {safe_source(self.source)!r}, local only" if self.camera else "the screen"
         log(f"tracking {names + [instrument_label(i) for i in instruments]} in {where} (bound in {(time.perf_counter() - t0) * 1000:.0f} ms)")
         if self.flow is not None and self.flow.phase == "test":
             self.flow.message = f"TEST: is the box on the {self.flow.name}? Say \"clear focus\" when done"
         return {"ok": True, "tracking": names + [self.canonical(i) for i in instruments], "instruments": instruments,
-                "source": self.source or "screen", "local_only": self.camera or not self.settings.ask_model}
+                "source": safe_source(self.source) or "screen", "local_only": self.camera or not self.settings.ask_model}
 
     def enroll(self, request: dict) -> dict:
         """Start enrolling an instrument from the camera (`sankalpa enroll`)."""
@@ -1415,7 +1546,7 @@ class Tracker:
             self.enroll_request = {
                 "name": name,
                 "aliases": [str(a).strip()[:60] for a in request.get("aliases") or [] if str(a).strip()][:12],
-                "expected": max(0, int(request.get("expected") or 1)),
+                "expected": None if request.get("expected") is None else max(0, int(request["expected"])),
                 "kit": str(request.get("kit") or self.registry.active_kit),
                 "length_mm": request.get("length_mm"),
             }
@@ -1518,13 +1649,14 @@ class Tracker:
         state = self.count_state
         if not state or track_id not in state["items"]:
             return {}
-        try:
-            session = self.store.load(state["session_id"])
-        except (KeyError, ValueError):
-            return {}
-        if cs.apply_correction(session, state["phase"], track_id, instrument_id, self.canonical(instrument_id), source) is None:
-            return {}
-        self.store.save(session)
+        with self.session_lock:
+            try:
+                session = self.store.load(state["session_id"])
+            except (KeyError, ValueError):
+                return {}
+            if cs.apply_correction(session, state["phase"], track_id, instrument_id, self.canonical(instrument_id), source) is None:
+                return {}
+            self.store.save(session)
         self.set_count_state(session, state["phase"])
         return {"count": self.count_reply(session, state["phase"], {})}
 
@@ -1533,8 +1665,10 @@ class Tracker:
         and the tally per instrument against the kit's expected counts."""
         if not self.active:
             return {"ok": False, "error": "nothing is being tracked"}
+        if self.camera_lost:
+            return {"ok": False, "error": "the camera gives no picture: nothing can be counted"}
         stable = list(self.snapshot.get("stable_objects", []))
-        events = []
+        events, asked = [], time.monotonic()
         if self.verifier is not None and self.last_frame is not None:
             image, region = self.last_frame
             for o in stable:
@@ -1543,9 +1677,9 @@ class Tracker:
                     continue
                 crop, mask, _ = crop_for(image, region, last[0], last[1])
                 done = threading.Event()
-                if self.verifier.submit({"kind": "verify", "track_id": o["id"], "crop": crop, "mask": mask,
-                                         "px_per_mm": self.px_per_mm(), "box": last[0], "done": done,
-                                         "candidates": self.instruments}):
+                job = {"kind": "verify", "track_id": o["id"], "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
+                       "box": last[0], "done": done, "candidates": self.instruments}
+                if self.submit_wait(job):
                     events.append(done)
             deadline = time.monotonic() + wait_s
             for e in events:
@@ -1554,6 +1688,8 @@ class Tracker:
         objects = []
         for o in stable:
             v = self.verifier.results.get(o["id"]) if self.verifier else None
+            if v and v["at"] < asked:
+                v = None  # an earlier look, not this count's
             name = self.canonical(v["instrument_id"]) if v and v.get("instrument_id") else o["label"]
             status = v["status"] if v else ("UNVERIFIED" if o.get("instrument_id") else "")
             objects.append({**o, "name": name, "status": status, "verification": {k: v[k] for k in ("score", "margin", "reason", "best_guess") if k in v} if v else None})
@@ -1568,6 +1704,16 @@ class Tracker:
         return {"ok": True, "count": len(objects), "tally": tally, "expected": expected,
                 "missing": {k: n - tally.get(k, 0) for k, n in expected.items() if tally.get(k, 0) < n},
                 "unverified": tally.get("UNVERIFIED", 0), "tray_clear": self.snapshot.get("tray_clear"), "objects": objects}
+
+    def submit_wait(self, job: dict, seconds: float = 3.0) -> bool:
+        """Queue a verifier job, waiting for room: the queue is short, and a
+        count never skips a tool."""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < seconds:
+            if self.verifier.submit(job):
+                return True
+            time.sleep(0.05)
+        return False
 
     def px_per_mm(self, force: bool = False) -> float | None:
         """Scale from the ArUco marker on the mat, looked for at most every 5 s."""
@@ -1590,8 +1736,7 @@ class Tracker:
             self.flow = None
             self.count_state = None
             if self.aggregator is not None:
-                self.aggregator.error = "tracking stopped"
-                self.aggregator.done.set()
+                self.aggregator.fail("tracking stopped")
             was = self.active
             self.active = False
             self.generation += 1
@@ -1618,7 +1763,9 @@ class Tracker:
             "tracking": self.names if self.active else [],
             "fps": round(self.fps, 1),
             "found": self.found,
-            "source": self.source or "screen",
+            "source": safe_source(self.source) or "screen",
+            "camera": self.active and self.camera,
+            "camera_lost": self.camera_lost,
             "local_only": self.camera or not self.settings.ask_model,
             "kit": self.registry.active_kit if self.registry else None,
             "instruments": [self.canonical(i) for i in self.instruments] if self.active else [],
@@ -1660,7 +1807,13 @@ class Tracker:
     def grab(self, region: Box):
         if self.feed is not None:
             return self.feed.grab(region)
+        if self.camera:
+            raise CameraLost("the camera is not open")  # never the screen in its place
         return grab_screen(region)
+
+    def most_boxes(self) -> int:
+        """How many things are followed at once: a few named ones, or a whole tray."""
+        return max(self.settings.max_boxes, self.settings.count_max_boxes) if self.instruments else self.settings.max_boxes
 
     def detect(self, image, region: Box, size: int) -> list[Detection]:
         """Every box with its score, hands included. The detector's own NMS
@@ -1672,7 +1825,7 @@ class Tracker:
             # agnostic_nms=False: YOLOE's predict merges overlapping names by
             # default, and `dedup` needs them all to mark a near tie VERIFY.
             result = self.model.predict(
-                image, imgsz=size, conf=self.settings.confidence, verbose=False, max_det=self.settings.max_boxes * 4,
+                image, imgsz=size, conf=self.settings.confidence, verbose=False, max_det=self.most_boxes() * 4,
                 agnostic_nms=False,
             )[0]
         # Buffer pixels to global points (a HiDPI grab is larger than its region).
@@ -1701,7 +1854,11 @@ class Tracker:
         now = time.monotonic()
         hands = [d.box for d in raw if d.label == HAND] if s.watch_hands else None
         things = [d for d in raw if d.label != HAND or HAND in self.names]
-        found = dedup(things, s.dedup_iou, s.ambiguity_margin)[: s.max_boxes]
+        found = dedup(things, s.dedup_iou, s.ambiguity_margin)
+        most = self.most_boxes()
+        if self.aggregator is not None and (len(found) > most or len(raw) >= most * 4):
+            self.aggregator.fail(f"more than {most} things in view: too many to count (tracker_count_max_boxes)")
+        found = found[:most]
         ids = self.consensus.update(now, found, region=None if whole else region, hands=hands)
         views = {o["id"]: o for o in self.consensus.objects()}
         stable = self.consensus.stable_objects()
@@ -1711,6 +1868,8 @@ class Tracker:
         for gone in set(self.track_last) - set(views):
             self.track_last.pop(gone, None)
             self.settle.pop(gone, None)
+            if self.verifier is not None:
+                self.verifier.forget(gone)
         verdicts = self.verify_settled(now, found, ids, views, stable_ids)
         state = self.count_state
         roles = state["roles"] if state else {}
@@ -1769,7 +1928,8 @@ class Tracker:
                 if instrument or o.get("instrument_id"):
                     self.last_seen.update(instrument or o["instrument_id"], wall, o["box"], region)
             if self.aggregator is not None:
-                self.aggregator.feed(now, stable, self.tray.value if hands is not None else None)
+                self.aggregator.feed(now, stable, self.tray.value if hands is not None else None,
+                                     evidence=(self.last_frame, dict(self.track_last)))
         if self.aggregator is not None:
             hud["notice"] = "COUNTING: keep hands clear of the tray"
         elif self.notice[0] and now < self.notice[1]:
@@ -1799,6 +1959,7 @@ class Tracker:
         if self.verifier is None or not self.verifier.banks or self.last_frame is None:
             return {}
         results = self.verifier.results
+        counting = self.count_lock.locked()  # the count has its own tools checked first
         for d, i in zip(found, ids):
             if not d.instrument_id or d.polygon is None:
                 continue
@@ -1811,7 +1972,7 @@ class Tracker:
                 continue
             last = results.get(i)
             stale = last is None or now - last["at"] > self.settings.verify_every_s or (last.get("box") and iou(last["box"], d.box) < 0.85)
-            if stale:
+            if stale and not counting and not self.verifier.busy(i):
                 image, region = self.last_frame
                 crop, mask, _ = crop_for(image, region, d.box, d.polygon)
                 self.verifier.submit({"kind": "verify", "track_id": i, "crop": crop, "mask": mask, "box": d.box,
@@ -1832,7 +1993,7 @@ class Tracker:
         if self.feed is None:
             self.feed = CameraFeed(self.source)
             threading.Thread(target=self.view, args=(self.feed,), name="viewer", daemon=True).start()
-            log(f"camera {self.source!r} open, {self.feed.size()[2]:.0f}x{self.feed.size()[3]:.0f}; nothing is sent anywhere")
+            log(f"camera {safe_source(self.source)!r} open, {self.feed.size()[2]:.0f}x{self.feed.size()[3]:.0f}; nothing is sent anywhere")
         return self.feed.size()
 
     def close_feed(self) -> None:
@@ -1852,6 +2013,7 @@ class Tracker:
                 return
             os.environ["QT_QPA_PLATFORM"] = "xcb"  # the only platform OpenCV's Qt has
         import cv2
+        import numpy as np
 
         title = "Sankalpa camera"
         try:
@@ -1861,6 +2023,8 @@ class Tracker:
             while feed.running and self.feed is feed:
                 frame = feed.latest()
                 if frame is not None:
+                    if feed.stale():
+                        frame = np.zeros_like(frame)  # not the last picture, as if it were live
                     ghosts = (self.count_state or {}).get("ghosts")
                     cv2.imshow(title, draw_viewer(frame, self.viewer_message or {}, ghosts))
                 cv2.waitKey(30)
@@ -1976,7 +2140,7 @@ class Tracker:
                 session = None
         if phase == "recount":
             if session is None or session["status"] == cs.RECONCILED:
-                session = self.store.latest(statuses=(cs.OPEN, cs.PRE_LOCKED, cs.DISCREPANCY))
+                session = self.store.latest(statuses=(cs.OPEN, cs.PRE_LOCKED, cs.DISCREPANCY), max_age_s=cs.SESSION_MAX_AGE_S)
             if session is None:
                 return {"ok": False, "error": "nothing to recount: say \"lock pre-op count\" first"}
             phase = "pre" if session["status"] == cs.OPEN else "post"
@@ -1987,18 +2151,25 @@ class Tracker:
                     return {"ok": False, "error": f"the pre-op count of {asked} is already {session['status']}"}
                 session = None  # a locked or closed session stays as it is: this is a new one
             if session is None or session["kit_name"] != kit:
-                session = self.store.latest(kit=kit, statuses=(cs.OPEN,))
+                session = self.store.latest(kit=kit, statuses=(cs.OPEN,), max_age_s=cs.SESSION_MAX_AGE_S)
         else:
             if session is None or session["status"] not in (cs.PRE_LOCKED, cs.DISCREPANCY):
                 if asked:
                     why = "lock the pre-op count first" if session["status"] == cs.OPEN else "it is closed"
                     return {"ok": False, "error": f"session {asked} is {session['status']}: {why}"}
-                session = self.store.latest(kit=None if not request.get("kit") else kit, statuses=(cs.PRE_LOCKED, cs.DISCREPANCY))
+                which = {"kit": None if not request.get("kit") else kit, "statuses": (cs.PRE_LOCKED, cs.DISCREPANCY)}
+                session = self.store.latest(**which, max_age_s=cs.SESSION_MAX_AGE_S)
+                if session is None and (old := self.store.latest(**which)):
+                    return {"ok": False, "error": f"no pre-op count was locked in the last 24 hours; the newest is {old['session_id']}, "
+                                                  f"from {old['created_at']}. If it is this case's: --session {old['session_id']}"}
             if session is None:
                 return {"ok": False, "error": "no locked pre-op count to compare with: say \"lock pre-op count\" first"}
             kit = session["kit_name"]
-            for instrument_id, seen in (session.get("last_seen") or {}).items():
-                self.last_seen.map.setdefault(instrument_id, seen)
+            try:
+                cs.check_signed(session)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+        began = time.time()
         problem = self.ensure_kit_tracking(kit, request.get("source"))
         if problem:
             return {"ok": False, "error": problem}
@@ -2009,6 +2180,8 @@ class Tracker:
             time.sleep(0.05)
         if not self.active:
             return {"ok": False, "error": "tracking stopped before the count was taken: count again"}
+        if self.camera_lost:
+            return {"ok": False, "error": "the camera gives no picture: check it and count again"}
         reason = cs.gate(self.tray.value)
         if reason:
             self.say(reason)
@@ -2025,34 +2198,46 @@ class Tracker:
             self.say(agg.error)
             log(f"count abandoned: {agg.error}")
             return {"ok": False, "error": agg.error, "gate": "hands" if agg.error == cs.HANDS_MESSAGE else None}
-        image, region = self.last_frame
-        items = self.examine(agg.result, image, region)
-        if session is None:
-            session = self.store.new(kit)
-            self.last_seen = cs.LastSeen(dict(self.last_seen.map))
-        capture = self.capture_media(session, phase, image, region, items)
-        try:
-            if phase == "pre":
-                cs.record_pre(session, capture)
-            else:
-                cs.record_post(session, capture)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        session["last_seen"] = dict(self.last_seen.map)
-        self.store.save(session)
-        self.set_count_state(session, phase)
+        # The very frame the count ended on, not one a hand may be in by now.
+        (image, region), last = agg.evidence
+        items = self.examine(agg.result, image, region, last)
+        with self.session_lock:
+            # Read again: it may have been corrected or confirmed during the count.
+            session = self.store.new(kit) if session is None else self.store.load(session["session_id"])
+            self.last_seen_in(session, began)
+            try:
+                capture = self.capture_media(session, phase, image, region, items)
+                if phase == "pre":
+                    cs.record_pre(session, capture)
+                else:
+                    cs.record_post(session, capture)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            session["last_seen"] = dict(self.last_seen.map)
+            self.store.save(session)
+            self.set_count_state(session, phase)
         reply = self.count_reply(session, phase, request)
         log(f"count {phase} of {session['session_id']}: {reply['summary']} blockers={reply['blockers']}")
         return reply
 
-    def examine(self, result: list[dict], image, region: Box) -> list[dict]:
+    def last_seen_in(self, session: dict, since: float) -> None:
+        """Where things were last seen belongs to one session: another one
+        starts from its own record and what this count saw (since `since`),
+        never from the case before."""
+        import counts as cs
+
+        if self.last_seen_of != session["session_id"]:
+            now = {i: s for i, s in dict(self.last_seen.map).items() if s["timestamp"] >= since}
+            self.last_seen = cs.LastSeen({**(session.get("last_seen") or {}), **now})
+            self.last_seen_of = session["session_id"]
+
+    def examine(self, result: list[dict], image, region: Box, last: dict) -> list[dict]:
         """The aggregated tracks as count items: each settled mask verified
         (Tier B), its outline checked against one tool's (a pile?), where it
         lies on the tray."""
         import counts as cs
 
         s = self.settings
-        last = dict(self.track_last)
         verdicts: dict[int, dict] = {}
         if self.verifier is not None and self.verifier.banks:
             waiting = []
@@ -2064,12 +2249,8 @@ class Tracker:
                 done = threading.Event()
                 job = {"kind": "verify", "track_id": r["id"], "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
                        "box": seen[0], "done": done, "candidates": self.instruments}
-                t0 = time.monotonic()
-                while time.monotonic() - t0 < 3.0:  # the queue is short: wait for room, never skip a tool
-                    if self.verifier.submit(job):
-                        waiting.append((r["id"], done))
-                        break
-                    time.sleep(0.05)
+                if self.submit_wait(job):
+                    waiting.append((r["id"], done))
             deadline = time.monotonic() + s.count_verify_wait_s
             for tid, done in waiting:
                 if done.wait(max(0.0, deadline - time.monotonic())):
@@ -2100,6 +2281,13 @@ class Tracker:
         stamp = time.strftime("%H%M%S")
         tag = f"pre-{stamp}" if phase == "pre" else f"post{len(session['post_op_attempts']) + 1}-{stamp}"
         rel = lambda p: p.relative_to(self.store.root).as_posix()  # noqa: E731
+
+        def write(path: Path, picture) -> None:
+            ok, data = cv2.imencode(".jpg", picture)
+            if not ok:
+                raise OSError(f"{path.name} could not be made")
+            cs.write_private(path, data.tobytes())  # a full disk is an error, not a count without its pictures
+
         kx, ky = image.shape[1] / region[2], image.shape[0] / region[3]
         for k, it in enumerate(items):
             x, y, w, h = it["box"]
@@ -2109,10 +2297,10 @@ class Tracker:
             crop = image[y0:y1, x0:x1]
             if crop.size:
                 path = folder / f"{tag}-{k + 1:02d}-{it['instrument_id'] or 'unverified'}.jpg"
-                cv2.imwrite(str(path), crop)
+                write(path, crop)
                 it["thumbnail"] = rel(path)
         tray = folder / f"{tag}-tray.jpg"
-        cv2.imwrite(str(tray), image)
+        write(tray, image)
         pre = session["pre_op"]["counts"] if phase == "post" else cs.tally(items)
         boxes = []
         for it, role in zip(items, cs.item_roles(pre, items)):
@@ -2120,7 +2308,7 @@ class Tracker:
             boxes.append({"x": (x - region[0]) * kx, "y": (y - region[1]) * ky, "w": w * kx, "h": h * ky, "id": it["track_id"],
                           "label": cs.OVERLAP_MESSAGE if role == "overlap" else it["name"], "role": role})
         drawn = folder / f"{tag}-tray-annotated.jpg"
-        cv2.imwrite(str(drawn), draw_viewer(image, {"boxes": boxes}))
+        write(drawn, draw_viewer(image, {"boxes": boxes}))
         return {"captured_at": cs.now_iso(), "image": rel(tray), "image_annotated": rel(drawn),
                 "frame": [round(v, 1) for v in region], "items": items}
 
@@ -2185,6 +2373,7 @@ class Tracker:
             "blockers": blocked,
             "can_confirm": not blocked,
             "note": cs.ASSIST_NOTE,
+            "seen": cs.capture_digest(capture),  # comes back with the confirmation
         }
         if phase == "post":
             d = capture["diff"]
@@ -2202,21 +2391,23 @@ class Tracker:
         phase = str(request.get("phase") or "")
         if phase not in ("pre", "post"):
             return {"ok": False, "error": "phase: pre or post"}
-        try:
-            session = self.store.load(str(request.get("session") or ""))
-        except (KeyError, ValueError) as exc:
-            return {"ok": False, "error": str(exc).strip("'\"")}
-        initials = str(request.get("initials") or "")[:24]
         note = str(request.get("note") or "")[:500]
-        try:
-            sign = cs.confirm(session, phase, initials, note, bool(request.get("override_overlap")))
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc), "blockers": cs.blockers(session, phase, note, bool(request.get("override_overlap")))}
-        self.store.save(session)
-        if self.count_state and self.count_state["session_id"] == session["session_id"]:
-            self.set_count_state(session, phase)
+        override = bool(request.get("override_overlap"))
+        with self.session_lock:
+            try:
+                session = self.store.load(str(request.get("session") or ""))
+            except (KeyError, ValueError) as exc:
+                return {"ok": False, "error": str(exc).strip("'\"")}
+            try:
+                initials = cs.check_initials(str(request.get("initials") or ""), signoff_rule())
+                sign = cs.confirm(session, phase, initials, note, override, seen=str(request.get("seen") or ""))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc), "blockers": cs.blockers(session, phase, note, override)}
+            self.store.save(session)
+            if self.count_state and self.count_state["session_id"] == session["session_id"]:
+                self.set_count_state(session, phase)
         done = "Pre-op count locked" if phase == "pre" else "Post-op count reconciled"
-        log(f"{done}: {session['session_id']} ({initials or 'no initials'}){' OVERLAP OVERRIDDEN' if sign['override_overlap'] else ''}")
+        log(f"{done}: {session['session_id']} ({'signed with initials' if initials else 'no initials'}){' OVERLAP OVERRIDDEN' if sign['override_overlap'] else ''}")
         self.say(f"{done} ({session['session_id']})", toast_too=False)
         return {"ok": True, "session_id": session["session_id"], "status": session["status"], "sign_off": sign}
 
@@ -2297,9 +2488,7 @@ class Tracker:
 
         net = MODELS_DIR / "vittrack.onnx"
         if not net.is_file():
-            import urllib.request
-
-            urllib.request.urlretrieve(VITTRACK_URL, net)
+            fetch(VITTRACK_URL, net, VITTRACK_SHA256)
         params = cv2.TrackerVit_Params()
         params.net = str(net)
         names = list(self.names)
@@ -2416,11 +2605,23 @@ class Tracker:
             self.show([])
             log("lost by sight: searching again")
 
+    def lose_camera(self) -> None:
+        """The camera gives no new picture: nothing is in view any more, and
+        a count being taken is given up."""
+        self.camera_lost = True
+        if self.aggregator is not None:
+            self.aggregator.fail("the camera gave no new picture during the count: check it and count again")
+        self.consensus.reset()
+        self.tray = TrayClear(self.settings.tray_clear_s)
+        self.snapshot = {}
+        self.say("CAMERA LOST: check its cable; nothing is counted until it is back")
+        self.show([], {"count": 0, "tray_clear": False, "notice": self.notice[0]})
+
     def run(self) -> None:
         self.load()
         tracks: list[tuple[str, Box]] = []
         misses = turn = 0
-        noted = 0.0
+        noted = failed = 0.0
         windows: list[Box] = []
         generation = -1
         searching_since = asked = 0.0
@@ -2445,6 +2646,10 @@ class Tracker:
                 self.consensus = self.new_consensus()
                 self.tray = TrayClear(self.settings.tray_clear_s)
                 self.snapshot = {}
+                self.track_last, self.settle = {}, {}
+                self.camera_lost = False
+                if self.verifier is not None:
+                    self.verifier.start_over()
                 try:
                     camera_screen = self.open_source()
                 except Exception as exc:
@@ -2489,8 +2694,16 @@ class Tracker:
                 image = self.grab(region)
                 raw = self.detect(image, region, size)
                 self.last_frame = (image, region)
+                if self.camera_lost:
+                    self.camera_lost = False
+                    self.say("The camera is back")
             except Exception as exc:
-                log(f"frame failed: {type(exc).__name__}: {exc}")
+                if isinstance(exc, CameraLost) and not self.camera_lost:
+                    self.lose_camera()
+                    tracks = []
+                if time.monotonic() - failed > 10.0:  # not three lines a second for as long as it lasts
+                    failed = time.monotonic()
+                    log(f"frame failed: {type(exc).__name__}: {exc}")
                 time.sleep(0.3)
                 continue
             if generation != self.generation:
@@ -2517,6 +2730,7 @@ class Tracker:
             if (
                 not tracks
                 and ask_allowed
+                and self.names  # only instruments: the model knows nothing of them, no screenshot is sent
                 and now - searching_since > self.settings.ask_after_s
                 and now - asked > ask_interval(self.settings.recheck_s, blank_asks)
             ):
@@ -2548,7 +2762,103 @@ class Tracker:
                 )
 
 
+MAX_REQUEST = 64 * 1024  # bytes: a request is one short line
+# Answered at once, whatever else is going on: a count or a loading model
+# must not keep "stop" or a status waiting.
+AT_ONCE = ("stop", "clear_focus", "status", "warm", "locate")
+
+
+def answer(tracker: Tracker, request: dict) -> dict:
+    """One command, done."""
+    cmd = request.get("cmd")
+    if cmd == "track":
+        names = [str(n)[:60] for n in request.get("names", []) if str(n).strip()][:8]
+        source = request.get("source")
+        source = str(source).strip()[:500] if source is not None else None
+        instruments = [str(i)[:80] for i in request.get("instruments", []) if str(i).strip()][:16]
+        if tracker.count_state and tracker.active and not request.get("kit") and source is None:
+            # During a count, naming an instrument of the kit is a
+            # callout ("track the Kocher": where is it?), not a new search.
+            spoken, ids = tracker.split_names(names, instruments)
+            if not spoken and ids and "*" not in ids and set(ids) <= set(tracker.instruments):
+                return tracker.callout(ids)
+            tracker.count_state = None  # anything else ends the count on screen
+        if request.get("kit"):
+            tracker.ready.wait(180)
+            tracker.registry.set_active_kit(str(request["kit"]))
+            tracker.rebuild_profile()
+            instruments = instruments or ["*"]
+        return tracker.track(names, source, instruments)
+    if cmd == "enroll":
+        return tracker.enroll(request)
+    if cmd == "correct":
+        return tracker.correct_label(int(request.get("track_id", -1)), str(request.get("instrument") or ""),
+                                     accept_guess=bool(request.get("accept_guess")),
+                                     source=str(request.get("source") or "voice")[:12])
+    if cmd == "count":
+        return tracker.count_phase(request)
+    if cmd == "count_confirm":
+        return tracker.count_confirm(request)
+    if cmd == "locate":
+        tracker.ready.wait(180)
+        return tracker.where_is(request)
+    if cmd == "snapshot":
+        return tracker.count_snapshot()
+    if cmd == "reload":
+        tracker.ready.wait(180)
+        tracker.rebuild_profile()
+        return {"ok": True, **tracker.registry.summary()}
+    if cmd == "kit":
+        tracker.ready.wait(180)
+        if request.get("use"):
+            tracker.registry.set_active_kit(str(request["use"]))
+            tracker.rebuild_profile()
+        return {"ok": True, **tracker.registry.summary()}
+    if cmd == "stop":
+        return tracker.stop()
+    if cmd == "clear_focus":
+        return tracker.clear_focus()
+    if cmd == "status":
+        return tracker.status()
+    if cmd == "warm":
+        return {"ok": True, "ready": tracker.model is not None}
+    return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+
+def handle(conn: socket.socket, tracker: Tracker, work: threading.Lock, leave: threading.Event) -> None:
+    """One client, on its own thread: one that says nothing holds up no one."""
+    quitting = False
+    with conn:
+        try:
+            conn.settimeout(10.0)
+            with conn.makefile("rb") as lines:
+                line = lines.readline(MAX_REQUEST + 1)
+            if len(line) > MAX_REQUEST:
+                raise ValueError("the request is too long")
+            request = json.loads(line or b"{}")
+            if not isinstance(request, dict):
+                raise ValueError("a request is a JSON object")
+            if request.get("cmd") == "quit":
+                tracker.stop()
+                reply, quitting = {"ok": True}, True
+            elif request.get("cmd") in AT_ONCE:
+                reply = answer(tracker, request)
+            else:
+                with work:  # the rest one after the other, as they come
+                    tracker.last_use = time.monotonic()
+                    reply = answer(tracker, request)
+        except Exception as exc:
+            reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        try:
+            conn.sendall((json.dumps(reply) + "\n").encode())
+        except OSError:
+            pass  # the client gave up waiting (a model still loading): not a reason to leave
+    if quitting:
+        leave.set()
+
+
 def serve(source: str | None = None) -> int:
+    lock_down(LOG_PATH.parent)
     settings = load_settings()
     if source is not None:
         settings.source = source
@@ -2570,79 +2880,17 @@ def serve(source: str | None = None) -> int:
         server = socket.socket(socket.AF_UNIX)
         server.bind(str(path))
         os.chmod(path, 0o600)
-    server.listen(4)
+    server.listen(8)
+    server.settimeout(0.5)  # to notice "quit", said on a client's thread
     log(f"listening on {path or f'127.0.0.1:{WINDOWS_PORT}'}")
+    work, leave = threading.Lock(), threading.Event()
     try:
-        while True:
-            conn, _ = server.accept()
-            with conn:
-                try:
-                    request = json.loads(conn.makefile("r").readline() or "{}")
-                    cmd = request.get("cmd")
-                    if cmd == "track":
-                        names = [str(n)[:60] for n in request.get("names", []) if str(n).strip()][:8]
-                        source = request.get("source")
-                        source = str(source).strip()[:500] if source is not None else None
-                        instruments = [str(i)[:80] for i in request.get("instruments", []) if str(i).strip()][:16]
-                        if tracker.count_state and tracker.active and not request.get("kit") and source is None:
-                            # During a count, naming an instrument of the kit is a
-                            # callout ("track the Kocher": where is it?), not a new search.
-                            spoken, ids = tracker.split_names(names, instruments)
-                            if not spoken and ids and "*" not in ids and set(ids) <= set(tracker.instruments):
-                                reply = tracker.callout(ids)
-                                conn.sendall((json.dumps(reply) + "\n").encode())
-                                continue
-                            tracker.count_state = None  # anything else ends the count on screen
-                        if request.get("kit"):
-                            tracker.registry.set_active_kit(str(request["kit"]))
-                            tracker.rebuild_profile()
-                            instruments = instruments or ["*"]
-                        reply = tracker.track(names, source, instruments)
-                    elif cmd == "enroll":
-                        reply = tracker.enroll(request)
-                    elif cmd == "correct":
-                        reply = tracker.correct_label(int(request.get("track_id", -1)), str(request.get("instrument") or ""),
-                                                      accept_guess=bool(request.get("accept_guess")),
-                                                      source=str(request.get("source") or "voice")[:12])
-                    elif cmd == "count":
-                        reply = tracker.count_phase(request)
-                    elif cmd == "count_confirm":
-                        reply = tracker.count_confirm(request)
-                    elif cmd == "locate":
-                        tracker.ready.wait(180)
-                        reply = tracker.where_is(request)
-                    elif cmd == "snapshot":
-                        reply = tracker.count_snapshot()
-                    elif cmd == "reload":
-                        tracker.ready.wait(180)
-                        tracker.rebuild_profile()
-                        reply = {"ok": True, **tracker.registry.summary()}
-                    elif cmd == "kit":
-                        tracker.ready.wait(180)
-                        if request.get("use"):
-                            tracker.registry.set_active_kit(str(request["use"]))
-                            tracker.rebuild_profile()
-                        reply = {"ok": True, **tracker.registry.summary()}
-                    elif cmd == "stop":
-                        reply = tracker.stop()
-                    elif cmd == "clear_focus":
-                        reply = tracker.clear_focus()
-                    elif cmd == "status":
-                        reply = tracker.status()
-                    elif cmd == "warm":
-                        reply = {"ok": True, "ready": tracker.model is not None}
-                    elif cmd == "quit":
-                        tracker.stop()
-                        conn.sendall(b'{"ok": true}\n')
-                        break
-                    else:
-                        reply = {"ok": False, "error": f"unknown command {cmd!r}"}
-                except Exception as exc:
-                    reply = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-                try:
-                    conn.sendall((json.dumps(reply) + "\n").encode())
-                except OSError:
-                    pass  # the client gave up waiting (a model still loading): not a reason to leave
+        while not leave.is_set():
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                continue
+            threading.Thread(target=handle, args=(conn, tracker, work, leave), name="client", daemon=True).start()
     finally:
         server.close()
         if path is not None:

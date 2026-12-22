@@ -230,7 +230,8 @@
       "attempt": null,
       "override_overlap": false,
       "note": null,
-      "statement": "confirmed by staff alongside the manual count"
+      "statement": "confirmed by staff alongside the manual count",
+      "capture_sha256": "45d859a4dc5ed9cc94d223985bc83e15cf08fb9ba75e66f36fb07872d29d1fcd"
     }
   ],
   "last_seen": {
