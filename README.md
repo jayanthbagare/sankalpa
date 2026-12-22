@@ -27,6 +27,7 @@ All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and 
 | `state/instruments/` | — | The instrument library: `index.json` (names, spoken aliases, expected counts, kits) and a folder per instrument (reference crops, embeddings). Back it up; not in git |
 | `models/tray_profile.npz`, `.json` | — | The active kit's visual prompts for the detector, and which class is which instrument (rebuilt from `state/instruments/`) |
 | `docs/clinical-guide.md` | — | The guide for clinical teams: setup, enrollment, counting, corrections, voice commands, troubleshooting |
+| `object-detection/` | — | Integrated webcam/video object-detection & hand-holding vision app (`main.py`, `src/vision_bridge.py` TCP server on `127.0.0.1:47614`); launched automatically or standalone |
 | `freefall/` | — | Git submodule: the Sankalpa fork of Freefall (client and brain) |
 | `tests/` | — | `test_tracker.py` (the daemon's unit tests), `01-pointer-move.sh` (manual pointer test); the Rust tests are `cargo test` in `rs/` |
 | `state/` | `~/.local/state/freefall` | Rolling last-5 request logs (`recent-requests.log` and `recent-requests.json`) |
@@ -50,9 +51,10 @@ cargo build --release --manifest-path rs/Cargo.toml
 | `sankalpa session`, `task TEXT`, `ask` | A typed prompt in the terminal; one typed request; the Omarchy menu's input box |
 | `sankalpa track [--source SRC] [--kit KIT] NAME… \| --stop \| --clear-focus \| --snapshot \| --correct N NAME \| --reload \| --status \| --warm \| --quit` | The tracker (starts the daemon when needed). NAME is anything to look for, or an enrolled instrument by name or alias; `instruments` is the whole active kit. SRC: a camera, stream or video file |
 | `sankalpa enroll --name NAME [--alias A,B] [--expected N] [--kit KIT] [--length-mm MM] [--shots 3-5] [--source SRC]` | Teach an instrument from the camera (follows the steps until it is saved and under test). `--list`, `--use-kit KIT`, `--reload`, `--status`, `--cancel` |
-| `sankalpa route "…"` | Where a spoken request would go (tracker, `drive`, `guide`, …) |
+| `sankalpa vision TEXT… \| --status \| --start \| --stop \| --clear-focus \| --parse TEXT` | Control or query the integrated `object-detection/` webcam/holding bridge over TCP (`127.0.0.1:47614`) |
+| `sankalpa route "…"` | Where a spoken request would go (tracker, `vision`, `drive`, `guide`, …) |
 | `sankalpa history [--json]` | The last five requests |
-| `sankalpa toast "…"`, `confirm QUESTION SECONDS`, `overlay [--demo]` | The answer toast, the Allow / Deny dialog, the drawing overlay (JSON drawings on standard input) |
+| `sankalpa toast "…"`, `confirm QUESTION SECONDS`, `overlay [--demo]`, `speak TEXT` | The answer toast, the Allow / Deny dialog, the drawing overlay, and Sankalpa's female TTS voice |
 | `sankalpa toggle-listener`, `edit-config` | Switch the service on or off; open `config/listener.toml` |
 
 API keys are taken from the environment, else from `~/.zshrc`, `~/.bashrc` and `~/.config/freefall/env`.
@@ -189,6 +191,29 @@ bin/sankalpa track --warm    # the first run downloads the models (about 600 MB)
 
 Manual input tests, without a model: `tests/01-pointer-move.sh` (logs in `state/tests/`), and
 `freefall/clients/target/release/freefall-linux input-test --help`.
+
+## Integrated Object Detection (`object-detection/`)
+
+Sankalpa includes a modular real-time object-detection and hand-holding application in [`object-detection/`](object-detection/README.md) (`YOLO-World` + optional fine-tuned custom YOLO checkpoints + `MediaPipe Hands` + CIELAB/HSV color classification). Sankalpa handles all wake-word speech recognition and female SAPI5 / Linux TTS answers (`speak_answers = true`), while `object-detection/` runs vision-only and exposes a loopback JSON TCP bridge (`127.0.0.1:47614`, configurable via `SANKALPA_VISION_PORT` or `SANKALPA_VISION_DIR`).
+
+1. **Dependencies:** Run `windows\install.ps1` (creates `object-detection\.venv`) or install manually:
+   ```powershell
+   cd object-detection
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+2. **Model weights (`object-detection/models/`, excluded from Git):**
+   - `yolov8m-worldv2.pt` (downloaded automatically on first run into `object-detection/models/`, or placed manually there).
+   - `writing_tools_best.pt` (optional fine-tuned `pen` / `pencil` / `marker` checkpoint in `object-detection/models/` for hybrid mode; without it, `auto` falls back cleanly to `YOLO-World`).
+   - `hand_landmarker.task` (downloaded automatically into `object-detection/models/` when MediaPipe Tasks API is used on Python 3.12+).
+3. **Run standalone:**
+   ```powershell
+   cd object-detection
+   .\.venv\Scripts\python.exe main.py            # Live webcam
+   .\.venv\Scripts\python.exe main.py --upload   # Pick a local video file
+   ```
+4. **Run complete Sankalpa with voice + vision:** Launch `windows\start-sankalpa.cmd` (or `sankalpa listen`), then say *"Sankalpa, open object detection"*, *"Sankalpa, am I holding a black pen?"*, *"Sankalpa, focus on black pen"*, *"Sankalpa, clear focus"*, or *"Sankalpa, close object detection"*. When the vision bridge is not running, *"clear focus"* continues routing to Sankalpa's native tracker cleanly.
 
 ## Useful Debugging Commands
 

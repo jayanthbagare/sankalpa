@@ -3,7 +3,9 @@
 
 (Understanding a spoken request is tested in rs/src/track.rs: cargo test.)
 """
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -554,6 +556,44 @@ class EnrolSteps(unittest.TestCase):
         for k in range(10):
             self.assertIsNone(flow.step(k * 0.2, [bare], True, 0))
         self.assertIn("outline", flow.message)
+
+
+class ModelParsing(unittest.TestCase):
+    def test_parse_boxes_pixels_and_norm1000(self):
+        raw = '[{"name": "pen", "x": 100, "y": 200, "w": 50, "h": 250}]'
+        self.assertEqual(t.parse_boxes(raw, ["pen"], 1920, 1080, norm1000=False), [("pen", (100.0, 200.0, 50.0, 250.0))])
+        self.assertEqual(t.parse_boxes(raw, ["pen"], 1920, 1080, norm1000=True), [("pen", (192.0, 216.0, 96.0, 270.0))])
+
+    def test_model_endpoint_gemini_and_openai_compatible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gem_cfg = Path(tmp) / "gem.toml"
+            gem_cfg.write_text('provider = "gemini:gemini-3.1-flash-lite"\n[keys]\ngemini = "TEST_GEM_KEY"\n', encoding="utf-8")
+            oai_cfg = Path(tmp) / "oai.toml"
+            oai_cfg.write_text(
+                'provider = "openai-compatible:anthropic/claude-haiku-5.5"\n'
+                '[keys]\nopenai-compatible = "TEST_OAI_KEY"\n'
+                '[base_urls]\nopenai-compatible = "https://openrouter.ai/api/v1"\n',
+                encoding="utf-8",
+            )
+            old_g = os.environ.get("TEST_GEM_KEY")
+            old_o = os.environ.get("TEST_OAI_KEY")
+            os.environ["TEST_GEM_KEY"] = "secret-gem"
+            os.environ["TEST_OAI_KEY"] = "secret-oai"
+            try:
+                ep = t.model_endpoint(gem_cfg)
+                self.assertIsNotNone(ep)
+                kind, url, model, key = ep
+                self.assertEqual((kind, model, key), ("gemini", "gemini-3.1-flash-lite", "secret-gem"))
+                self.assertTrue(url.endswith("/models/gemini-3.1-flash-lite:generateContent"))
+
+                ep2 = t.model_endpoint(oai_cfg)
+                self.assertEqual(
+                    ep2,
+                    ("openai-compatible", "https://openrouter.ai/api/v1/chat/completions", "anthropic/claude-haiku-5.5", "secret-oai"),
+                )
+            finally:
+                os.environ.pop("TEST_GEM_KEY", None) if old_g is None else os.environ.__setitem__("TEST_GEM_KEY", old_g)
+                os.environ.pop("TEST_OAI_KEY", None) if old_o is None else os.environ.__setitem__("TEST_OAI_KEY", old_o)
 
 
 if __name__ == "__main__":

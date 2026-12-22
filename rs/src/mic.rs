@@ -66,23 +66,33 @@ pub fn open() -> Result<(Box<dyn Mic>, String), String> {
 }
 
 #[cfg(windows)]
+fn device_label(device: &cpal::Device) -> String {
+    use cpal::traits::DeviceTrait;
+    device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "unknown microphone".into())
+}
+
+#[cfg(windows)]
 pub fn open() -> Result<(Box<dyn Mic>, String), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::sync::mpsc::{sync_channel, Receiver};
+    use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+    use std::time::Duration;
 
     struct Input {
         samples: Receiver<Vec<i16>>,
         left: Vec<i16>,
-        // The stream lives on its own thread (it is not Send); dropping
-        // this sender ends that thread and the stream with it.
+        // The stream lives on its own thread (it is not Send); signalling
+        // or dropping this ends that thread and the stream with it.
         stop: Option<std::sync::mpsc::Sender<()>>,
     }
     impl Mic for Input {
         fn frame(&mut self, into: &mut [i16; FRAME_SAMPLES]) -> bool {
             while self.left.len() < FRAME_SAMPLES {
-                match self.samples.recv() {
+                match self.samples.recv_timeout(Duration::from_secs(5)) {
                     Ok(more) => self.left.extend(more),
-                    Err(_) => return false,
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
                 }
             }
             into.copy_from_slice(&self.left[..FRAME_SAMPLES]);
@@ -90,33 +100,50 @@ pub fn open() -> Result<(Box<dyn Mic>, String), String> {
             true
         }
         fn close(&mut self) {
-            self.stop = None;
+            if let Some(tx) = self.stop.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+    impl Drop for Input {
+        fn drop(&mut self) {
+            self.close();
         }
     }
 
-    let (tx, rx) = sync_channel::<Vec<i16>>(64);
+    let (tx, rx) = sync_channel::<Vec<i16>>(128);
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let err_tx = stop_tx.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<String, String>>();
     std::thread::spawn(move || {
-        let built = (|| -> Result<(cpal::Stream, String), String> {
+        let built = (|| -> Result<(cpal::Stream, String, String), String> {
             let device = cpal::default_host().default_input_device().ok_or("no microphone found")?;
+            let label = device_label(&device);
             let config = device.default_input_config().map_err(|e| e.to_string())?;
             let (channels, rate) = (config.channels() as usize, config.sample_rate());
-            let name = format!("the default microphone ({rate} Hz, {channels} channel(s))");
+            let name = format!("{label} ({rate} Hz, {channels} channel(s))");
             let (mut phase, mut last) = (0.0f64, 0.0f32);
             let mut send = move |samples: &[f32]| {
                 let mut out = Vec::with_capacity(samples.len() / channels.max(1) / 2);
                 to_16k_mono(samples, channels, rate, &mut phase, &mut last, &mut out);
                 let _ = tx.try_send(out); // the listener is busy: drop, do not grow
             };
-            let failed = |err| eprintln!("microphone: {err}");
+            let failed = move |err| {
+                eprintln!("microphone: {err}");
+                let _ = err_tx.send(());
+            };
+            let mut i16_scratch = Vec::<f32>::new();
             let stream = match config.sample_format() {
                 cpal::SampleFormat::F32 => {
                     device.build_input_stream(config.into(), move |d: &[f32], _: &_| send(d), failed, None)
                 }
                 cpal::SampleFormat::I16 => device.build_input_stream(
                     config.into(),
-                    move |d: &[i16], _: &_| send(&d.iter().map(|s| f32::from(*s) / 32768.0).collect::<Vec<_>>()),
+                    move |d: &[i16], _: &_| {
+                        i16_scratch.clear();
+                        i16_scratch.extend(d.iter().map(|s| f32::from(*s) / 32768.0));
+                        send(&i16_scratch);
+                    },
                     failed,
                     None,
                 ),
@@ -124,12 +151,25 @@ pub fn open() -> Result<(Box<dyn Mic>, String), String> {
             }
             .map_err(|e| e.to_string())?;
             stream.play().map_err(|e| e.to_string())?;
-            Ok((stream, name))
+            Ok((stream, name, label))
         })();
         match built {
-            Ok((stream, name)) => {
+            Ok((stream, name, initial_label)) => {
                 let _ = ready_tx.send(Ok(name));
-                let _ = stop_rx.recv(); // until the Input is closed or dropped
+                loop {
+                    match stop_rx.recv_timeout(Duration::from_secs(4)) {
+                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => {
+                            let changed = cpal::default_host()
+                                .default_input_device()
+                                .map(|d| device_label(&d))
+                                .is_some_and(|now| now != initial_label);
+                            if changed {
+                                break;
+                            }
+                        }
+                    }
+                }
                 drop(stream);
             }
             Err(err) => {

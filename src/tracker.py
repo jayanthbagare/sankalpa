@@ -964,6 +964,7 @@ class Verifier:
 VITTRACK_URL = (
     "https://github.com/opencv/opencv_zoo/raw/main/models/object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx"
 )
+USER_FREEFALL_CONFIG = Path.home() / ".config" / "freefall" / "config.toml"
 FREEFALL_CONFIG = PROJECT_DIR / "config" / "config.toml"
 LOCATE_PROMPT = (
     "This is a screenshot, {w}x{h} pixels. Find each of these things in it: {names}. "
@@ -973,23 +974,60 @@ LOCATE_PROMPT = (
     "clearly visible; answer [] when none is. Orange frames with a name tag are drawn by a tracking tool: "
     "they are not the thing, and may be in the wrong place."
 )
+LOCATE_PROMPT_NORM1000 = (
+    "This is a screenshot, {w}x{h} pixels. Find each of these things in it: {names}. "
+    "Look inside video and camera pictures on the screen too. Answer with JSON only, no other text: "
+    '[{{"name": "<one of the names, as given>", "x": <left 0..1000>, "y": <top 0..1000>, '
+    '"w": <width 0..1000>, "h": <height 0..1000>}}] '
+    "using a normalized 0-1000 coordinate grid (0=left/top edge, 1000=right/bottom edge), "
+    "each box tight around the whole thing itself. Leave out a thing that is not clearly visible; "
+    "answer [] when none is. Orange frames with a name tag are drawn by a tracking tool: "
+    "they are not the thing, and may be in the wrong place."
+)
 
 
-def model_endpoint(path: Path = FREEFALL_CONFIG) -> tuple[str, str, str] | None:
-    """(url, model, key) of Sankalpa's model, when it is an OpenAI-compatible one."""
+def active_freefall_config(path: Path | None = None) -> Path:
+    """Use explicit path, else user's ~/.config/freefall/config.toml if present, else project config."""
+    if path is not None:
+        return path
+    return USER_FREEFALL_CONFIG if USER_FREEFALL_CONFIG.is_file() else FREEFALL_CONFIG
+
+
+def model_endpoint(path: Path | None = None) -> tuple[str, str, str, str] | None:
+    """(kind, url, model, key) of Sankalpa's model (`openai-compatible` or optional `gemini`)."""
+    cfg_path = active_freefall_config(path)
     try:
-        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+        cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
         kind, _, model = str(cfg.get("provider", "")).partition(":")
-        base = cfg.get("base_urls", {}).get(kind)
-        key = os.environ.get(cfg.get("keys", {}).get(kind, ""), "")
-        if kind != "openai-compatible" or not (model and base and key):
+        model = model.removeprefix("models/").strip()
+        if not model:
             return None
-        return base.rstrip("/") + "/chat/completions", model, key
+        keys_cfg = cfg.get("keys", {})
+        if kind == "openai-compatible":
+            base = cfg.get("base_urls", {}).get(kind)
+            key = os.environ.get(keys_cfg.get(kind, ""), "")
+            if not (base and key):
+                return None
+            return "openai-compatible", base.rstrip("/") + "/chat/completions", model, key
+        if kind in ("gemini", "google"):
+            env_name = keys_cfg.get(kind) or keys_cfg.get("gemini")
+            key = (
+                os.environ.get(env_name, "")
+                if env_name
+                else (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "")
+            )
+            if not key:
+                return None
+            base = (cfg.get("base_urls", {}).get(kind) or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+            return "gemini", f"{base}/models/{model}:generateContent", model, key
+        return None
     except Exception:
         return None
 
 
-def parse_boxes(reply: str, names: list[str], width: int, height: int) -> list[tuple[str, Box]]:
+def parse_boxes(
+    reply: str, names: list[str], width: int, height: int, norm1000: bool = False
+) -> list[tuple[str, Box]]:
     """The model's answer as boxes inside the image; anything else is dropped."""
     m = re.search(r"\[.*\]", reply or "", re.DOTALL)
     if not m:
@@ -998,6 +1036,8 @@ def parse_boxes(reply: str, names: list[str], width: int, height: int) -> list[t
         items = json.loads(m.group(0))
     except ValueError:
         return []
+    sx = (width / 1000.0) if norm1000 else 1.0
+    sy = (height / 1000.0) if norm1000 else 1.0
     out: list[tuple[str, Box]] = []
     for item in items if isinstance(items, list) else []:
         try:
@@ -1009,6 +1049,7 @@ def parse_boxes(reply: str, names: list[str], width: int, height: int) -> list[t
             if len(names) != 1:
                 continue
             name = names[0]
+        x, y, w, h = x * sx, y * sy, w * sx, h * sy
         x, y = max(0.0, x), max(0.0, y)
         w, h = min(w, width - x), min(h, height - y)
         if w >= 3 and h >= 3:
@@ -1024,8 +1065,34 @@ def ask_model(jpeg: bytes, width: int, height: int, names: list[str], timeout: f
         raise RuntimeError("camera mode: no frame leaves this computer")
     endpoint = model_endpoint()
     if endpoint is None:
-        raise RuntimeError("no OpenAI-compatible model with a key in config/config.toml")
-    url, model, key = endpoint
+        raise RuntimeError("no OpenAI-compatible or Gemini model with a key in config/config.toml")
+    kind, url, model, key = endpoint
+    img_b64 = base64.b64encode(jpeg).decode()
+    if kind == "gemini":
+        prompt = LOCATE_PROMPT_NORM1000.format(w=width, h=height, names=", ".join(names))
+        body = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}},
+                        {"text": prompt},
+                    ],
+                }
+            ],
+            "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.1},
+        }
+        req = urllib.request.Request(
+            url, json.dumps(body).encode(), {"x-goog-api-key": key, "Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            data = json.load(response)
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        reply = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+        return parse_boxes(reply, names, width, height, norm1000=True)
+
+    norm1000 = "gemini" in model.lower()
+    prompt_tpl = LOCATE_PROMPT_NORM1000 if norm1000 else LOCATE_PROMPT
     body = {
         "model": model,
         "max_tokens": 1024,
@@ -1033,10 +1100,10 @@ def ask_model(jpeg: bytes, width: int, height: int, names: list[str], timeout: f
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": LOCATE_PROMPT.format(w=width, h=height, names=", ".join(names))},
+                    {"type": "text", "text": prompt_tpl.format(w=width, h=height, names=", ".join(names))},
                     {
                         "type": "image_url",
-                        "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()},
+                        "image_url": {"url": "data:image/jpeg;base64," + img_b64},
                     },
                 ],
             }
@@ -1047,7 +1114,7 @@ def ask_model(jpeg: bytes, width: int, height: int, names: list[str], timeout: f
     )
     with urllib.request.urlopen(req, timeout=timeout) as response:
         reply = json.load(response)["choices"][0]["message"].get("content") or ""
-    return parse_boxes(reply, names, width, height)
+    return parse_boxes(reply, names, width, height, norm1000=norm1000)
 
 
 # ------------------------------------------------------------------ the daemon

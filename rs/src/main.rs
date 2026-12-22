@@ -18,6 +18,7 @@ mod stt;
 mod text;
 mod track;
 mod vad;
+mod vision;
 #[cfg(windows)]
 mod win;
 
@@ -32,10 +33,13 @@ const USAGE: &str = "usage: sankalpa <command>
   share-picker                                 Hyprland's screen-share picker (grants Freefall the screen)
   track [--source SRC] NAME... | --stop | --clear-focus | --status | --quit
                                                boxes that follow what you name (SRC: a camera, stream or video file)
+  vision TEXT... | --status | --start | --stop | --clear-focus
+                                               query integrated object-detection webcam bridge
   enroll --name NAME [--alias A,B] [--expected N] [--kit KIT]
                                                teach an instrument by showing it to the camera
   route TEXT                                   where a spoken request would go
   toast [--title T] [--duration S] [--opacity O] TEXT   show an answer
+  speak TEXT                                   speak TEXT aloud with Sankalpa's female voice
   confirm QUESTION SECONDS                     ask Allow / Deny; exit status 0 is allow
   overlay [--demo]                             draw JSON drawings from standard input";
 
@@ -75,20 +79,37 @@ fn main() {
         Some("edit-config") => cli::edit_config(),
         Some("share-picker") => cli::share_picker(&args[1..]),
         Some("track") => track::main(&args[1..]),
+        Some("vision") => vision::main(&args[1..]),
         Some("enroll") => enroll::main(&args[1..]),
         Some("route") => {
             let cfg = config::Config::load();
-            let said = args[1..].join(" ");
-            match track::parse(&said) {
-                Some(request) => {
-                    let message = request.message_with(&instruments::Registry::load());
-                    match message.get("instruments") {
-                        Some(ids) => println!("track {request:?} -> instruments {ids}"),
-                        None if matches!(request, track::Request::Correct(..)) => println!("track {request:?} -> {}", message["instrument"]),
-                        None => println!("track {request:?}"),
+            let raw = args[1..].join(" ");
+            let rules = text::Rules::new(&cfg);
+            let said = rules.wake_command(&raw).filter(|s| !s.is_empty()).unwrap_or(raw);
+            let routed_vision = if vision::is_explicit_vision_command(&said)
+                || (vision::is_clear_focus(&said) && vision::is_bridge_alive())
+            {
+                vision::parse(&said)
+            } else {
+                None
+            };
+            if let Some(req) = routed_vision {
+                println!("vision {req:?}");
+            } else {
+                match track::parse(&said) {
+                    Some(request) => {
+                        let message = request.message_with(&instruments::Registry::load());
+                        match message.get("instruments") {
+                            Some(ids) => println!("track {request:?} -> instruments {ids}"),
+                            None if matches!(request, track::Request::Correct(..)) => println!("track {request:?} -> {}", message["instrument"]),
+                            None => println!("track {request:?}"),
+                        }
                     }
+                    None => match vision::parse(&said) {
+                        Some(req) => println!("vision {req:?}"),
+                        None => println!("{}", rules.mode(&cfg, &said)),
+                    },
                 }
-                None => println!("{}", text::Rules::new(&cfg).mode(&cfg, &said)),
             }
             0
         }
@@ -97,6 +118,18 @@ fn main() {
             let (title, seconds, opacity, text) =
                 gui::toast_args(&args[1..], &cfg.title(), cfg.toast_duration_s, cfg.toast_opacity);
             gui::toast(&title, seconds, opacity, &text)
+        }
+        Some("speak") => {
+            let cfg = config::Config::load();
+            let text = args[1..].join(" ");
+            if text.trim().is_empty() {
+                eprintln!("usage: sankalpa speak TEXT");
+                2
+            } else {
+                sound::speak(&cfg, &text);
+                sound::flush_speech(std::time::Duration::from_secs(15));
+                0
+            }
         }
         Some("confirm") => {
             let question = args.get(1).map(String::as_str).unwrap_or_default().trim();

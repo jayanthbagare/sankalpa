@@ -111,7 +111,7 @@ pub fn client_command(
 ) -> Result<Vec<String>, String> {
     let wants_fork = programs.use_fork_always || mode == "drive" || mode == "guide";
     let Some(fork) = programs.fork_client.as_ref().filter(|_| wants_fork) else {
-        if wants_fork && (mode == "drive" || paths::IS_WINDOWS) {
+        if wants_fork && (mode == "drive" || programs.use_fork_always) {
             return Err(format!(
                 "the Freefall client is not built: {} (see README: cargo build --release in freefall/clients)",
                 paths::fork_client().display()
