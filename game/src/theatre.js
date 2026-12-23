@@ -167,7 +167,8 @@ export function buildTheatre(scene) {
   const place = (h, H, S, rx) => { h.position.copy(H); h.rotation.set(rx, Math.atan2(H.x - S.x, H.z - S.z) * .6, 0, 'YXZ'); };
   aR(V(-.47, 1.3, -1.74), V(-.2, 1.17, -1.5), .5); place(A1, V(-.19, 1.165, -1.46), V(-.47, 1.3, -1.74), .3);
   aL(V(-.78, 1.3, -1.86), V(-.33, 1.14, -1.5), -.6); place(A2, V(-.31, 1.135, -1.47), V(-.78, 1.3, -1.86), .3);
-  const drawMonitor = monitor(scene), vitals = { hr: 76, spo2: 99, sys: 118 }, want = { ...vitals };
+  const drawMonitor = monitor(scene), fixed = []; scene.traverse(o => { if (o.isMesh) fixed.push(o); });
+  const vitals = { hr: 76, spo2: 99, sys: 118 }, want = { ...vitals };
 
   return {
     ...wounds, vitals: want,
@@ -179,6 +180,16 @@ export function buildTheatre(scene) {
       const l = WORK_L.clone(); l.x += Math.sin(t * 1.7) * .006; armL(sL, l.clone().add(V(0, .01, -.06)), -.5); place(L, l, sL, .35);
       for (const k in vitals) vitals[k] += (want[k] - vitals[k]) * Math.min(1, dt * .5);
       drawMonitor(t, vitals);
+      return Math.abs(pose.target - pose.reach) > .01;
+    },
+    simplify() { // cloth, walls and skin fill most of the picture; a plain material draws them far faster
+      const plain = new Map();
+      for (const o of fixed) {
+        const a = o.material; if (!a.isMeshStandardMaterial || a.metalness > .3) continue;
+        if (!plain.has(a)) plain.set(a, new THREE.MeshLambertMaterial({ color: a.color, side: a.side, emissive: a.color, emissiveIntensity: .17 }));
+        o.material = plain.get(a);
+      }
+      fixed.length = 0;
     },
     handPoint: () => cur.clone().add(V(0, .03, .055)),
     now: vitals,
