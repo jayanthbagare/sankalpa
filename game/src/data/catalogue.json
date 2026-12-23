@@ -1,0 +1,664 @@
+{
+ "note": "Draft. Same field names as Sankalpa state/instruments/index.json, plus model, use, look_alikes, orient, sharp and approved_by. Counts and lengths are placeholders until Dr Kushal confirms them.",
+ "instruments": {
+  "scalpel": {
+   "instrument_id": "scalpel",
+   "canonical_name": "Scalpel, no. 10 blade",
+   "spoken_aliases": [
+    "knife",
+    "blade",
+    "scalpel"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 150,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "scalpel",
+   "use": "Cuts skin and deeper layers.",
+   "orient": true,
+   "sharp": true,
+   "approved_by": null
+  },
+  "toothed_forceps": {
+   "instrument_id": "toothed_forceps",
+   "canonical_name": "Toothed forceps",
+   "spoken_aliases": [
+    "toothed",
+    "tooth forceps",
+    "toothed forceps"
+   ],
+   "default_tray_count": 2,
+   "expected_length_mm": 150,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "thumb",
+   "use": "Grips skin and tough tissue with small teeth.",
+   "orient": true,
+   "approved_by": null
+  },
+  "mayo_scissors": {
+   "instrument_id": "mayo_scissors",
+   "canonical_name": "Mayo scissors",
+   "spoken_aliases": [
+    "scissors",
+    "mayo"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 180,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "scissors",
+   "use": "Cuts sutures and tough tissue.",
+   "orient": true,
+   "look_alikes": [
+    "needle_holder"
+   ],
+   "approved_by": null,
+   "model_file": "models/mayo_scissors.glb",
+   "length_source": "estimated from photos, not measured"
+  },
+  "needle_holder": {
+   "instrument_id": "needle_holder",
+   "canonical_name": "Needle holder",
+   "spoken_aliases": [
+    "needle holder",
+    "driver",
+    "suture"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 180,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "needleholder",
+   "use": "Holds the curved needle. Short, stout jaws.",
+   "orient": true,
+   "sharp": true,
+   "look_alikes": [
+    "mayo_scissors",
+    "artery_forceps",
+    "kocher_clamp"
+   ],
+   "approved_by": null
+  },
+  "artery_forceps": {
+   "instrument_id": "artery_forceps",
+   "canonical_name": "Artery forceps",
+   "spoken_aliases": [
+    "artery",
+    "artery forceps",
+    "clip"
+   ],
+   "default_tray_count": 4,
+   "expected_length_mm": 200,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "artery",
+   "use": "Clamps a bleeding vessel. Straight jaws with fine cross grooves and no tooth.",
+   "orient": true,
+   "look_alikes": [
+    "kocher_clamp"
+   ],
+   "approved_by": null,
+   "model_file": "models/artery_forceps.glb",
+   "length_source": "estimated from photos, not measured"
+  },
+  "kocher_clamp": {
+   "instrument_id": "kocher_clamp",
+   "canonical_name": "Kocher clamp",
+   "spoken_aliases": [
+    "kocher",
+    "kochers"
+   ],
+   "default_tray_count": 2,
+   "expected_length_mm": 200,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "kocher",
+   "use": "Grips tough tissue. Curved jaws with interlocking teeth at the tip.",
+   "orient": true,
+   "look_alikes": [
+    "artery_forceps"
+   ],
+   "approved_by": null,
+   "model_file": "models/kocher_clamp.glb",
+   "length_source": "estimated from photos, not measured"
+  },
+  "curette": {
+   "instrument_id": "curette",
+   "canonical_name": "Bone curette",
+   "spoken_aliases": [
+    "curette",
+    "scoop"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 210,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "curette",
+   "use": "Scoops soft bone or excess cement. Small cup at the tip.",
+   "orient": true,
+   "look_alikes": [
+    "periosteal_elevator",
+    "osteotome"
+   ],
+   "approved_by": null
+  },
+  "periosteal_elevator": {
+   "instrument_id": "periosteal_elevator",
+   "canonical_name": "Periosteal elevator",
+   "spoken_aliases": [
+    "elevator",
+    "periosteal"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 230,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "elevator",
+   "use": "Lifts soft tissue off bone. Rounded, slightly curved end.",
+   "orient": true,
+   "look_alikes": [
+    "osteotome",
+    "curette"
+   ],
+   "approved_by": null,
+   "model_file": "models/periosteal_elevator.glb",
+   "length_source": "estimated from photos, not measured"
+  },
+  "langenbeck": {
+   "instrument_id": "langenbeck",
+   "canonical_name": "Langenbeck retractor",
+   "spoken_aliases": [
+    "langenbeck",
+    "langen"
+   ],
+   "default_tray_count": 2,
+   "expected_length_mm": 210,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "langenbeck",
+   "use": "Holds the wound edge open. Right-angled blade.",
+   "orient": true,
+   "look_alikes": [
+    "hohmann"
+   ],
+   "approved_by": null,
+   "model_file": "models/langenbeck.glb",
+   "length_source": "estimated from photos, not measured"
+  },
+  "suction": {
+   "instrument_id": "suction",
+   "canonical_name": "Suction tip",
+   "spoken_aliases": [
+    "suction",
+    "yankauer"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 240,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "suction",
+   "use": "Clears blood and fluid.",
+   "orient": true,
+   "approved_by": null
+  },
+  "diathermy": {
+   "instrument_id": "diathermy",
+   "canonical_name": "Diathermy pencil",
+   "spoken_aliases": [
+    "diathermy",
+    "cautery"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 160,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "diathermy",
+   "use": "Seals small vessels and cuts tissue with current.",
+   "orient": true,
+   "approved_by": null
+  },
+  "hohmann": {
+   "instrument_id": "hohmann",
+   "canonical_name": "Hohmann retractor",
+   "spoken_aliases": [
+    "hohmann",
+    "bone lever"
+   ],
+   "default_tray_count": 2,
+   "expected_length_mm": 235,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "hohmann",
+   "use": "Levers against bone to expose the joint. Pointed, spoon-like tip.",
+   "orient": true,
+   "look_alikes": [
+    "langenbeck"
+   ],
+   "approved_by": null
+  },
+  "osteotome": {
+   "instrument_id": "osteotome",
+   "canonical_name": "Osteotome",
+   "spoken_aliases": [
+    "osteotome"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 210,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "osteotome",
+   "use": "Cuts bone when struck. Straight, flat cutting edge.",
+   "orient": true,
+   "look_alikes": [
+    "periosteal_elevator",
+    "curette"
+   ],
+   "approved_by": null
+  },
+  "mallet": {
+   "instrument_id": "mallet",
+   "canonical_name": "Mallet",
+   "spoken_aliases": [
+    "mallet",
+    "hammer"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 220,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "mallet",
+   "use": "Strikes osteotomes and impactors.",
+   "orient": true,
+   "approved_by": null
+  },
+  "bone_nibbler": {
+   "instrument_id": "bone_nibbler",
+   "canonical_name": "Bone nibbler",
+   "spoken_aliases": [
+    "nibbler",
+    "rongeur"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 230,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "nibbler",
+   "use": "Bites off bone spurs. Cupped jaws, spring handles.",
+   "orient": true,
+   "approved_by": null
+  },
+  "impactor": {
+   "instrument_id": "impactor",
+   "canonical_name": "Implant impactor",
+   "spoken_aliases": [
+    "impactor",
+    "punch"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 230,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "impactor",
+   "use": "Seats trial parts and implants when struck.",
+   "orient": true,
+   "approved_by": null
+  },
+  "im_rod": {
+   "instrument_id": "im_rod",
+   "canonical_name": "Femoral canal rod",
+   "spoken_aliases": [
+    "rod",
+    "canal rod",
+    "intramedullary rod"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 260,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "imrod",
+   "use": "Goes into the femoral canal to set alignment.",
+   "orient": true,
+   "approved_by": null
+  },
+  "drill": {
+   "instrument_id": "drill",
+   "canonical_name": "Power drill",
+   "spoken_aliases": [
+    "drill"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 210,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "drill",
+   "use": "Opens the femoral canal and drives pins.",
+   "orient": true,
+   "look_alikes": [
+    "saw"
+   ],
+   "approved_by": null
+  },
+  "saw": {
+   "instrument_id": "saw",
+   "canonical_name": "Oscillating saw",
+   "spoken_aliases": [
+    "saw"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 230,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "saw",
+   "use": "Makes flat bone cuts. Wide, thin blade.",
+   "orient": true,
+   "look_alikes": [
+    "drill"
+   ],
+   "approved_by": null
+  },
+  "pulse_lavage": {
+   "instrument_id": "pulse_lavage",
+   "canonical_name": "Pulse lavage",
+   "spoken_aliases": [
+    "lavage",
+    "wash"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 220,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "lavage",
+   "use": "Washes cut bone before cementing.",
+   "orient": true,
+   "look_alikes": [
+    "cement_gun"
+   ],
+   "approved_by": null
+  },
+  "distal_block": {
+   "instrument_id": "distal_block",
+   "canonical_name": "Distal femoral cutting block",
+   "spoken_aliases": [
+    "distal block",
+    "distal femoral block"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 80,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "distalblock",
+   "use": "Guides the first cut across the end of the femur. One long slot.",
+   "look_alikes": [
+    "four_in_one"
+   ],
+   "approved_by": null
+  },
+  "four_in_one": {
+   "instrument_id": "four_in_one",
+   "canonical_name": "Four-in-one cutting block",
+   "spoken_aliases": [
+    "four in one",
+    "four-in-one"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 70,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "fourinone",
+   "use": "Guides the four finishing cuts on the femur. Several angled slots.",
+   "look_alikes": [
+    "distal_block"
+   ],
+   "approved_by": null
+  },
+  "tibial_jig": {
+   "instrument_id": "tibial_jig",
+   "canonical_name": "Tibial cutting jig",
+   "spoken_aliases": [
+    "tibial jig",
+    "tibial guide"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 250,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "tibialjig",
+   "use": "Runs along the shin and guides the tibial cut.",
+   "approved_by": null
+  },
+  "spacer_block": {
+   "instrument_id": "spacer_block",
+   "canonical_name": "Spacer block",
+   "spoken_aliases": [
+    "spacer"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 190,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "spacer",
+   "use": "Checks the gap between the cut bones.",
+   "orient": true,
+   "approved_by": null
+  },
+  "femoral_trial": {
+   "instrument_id": "femoral_trial",
+   "canonical_name": "Femoral trial",
+   "spoken_aliases": [
+    "trial femur",
+    "femoral trial"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 68,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "femtrial",
+   "use": "Tests the size and fit of the femoral part. Dull finish, with holes.",
+   "look_alikes": [
+    "femoral_implant"
+   ],
+   "approved_by": null
+  },
+  "tibial_trial": {
+   "instrument_id": "tibial_trial",
+   "canonical_name": "Tibial trial tray",
+   "spoken_aliases": [
+    "trial tibia",
+    "tibial trial"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 72,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "tibtrial",
+   "use": "Tests the size and position of the tibial part. Flat, with peg holes and no stem.",
+   "look_alikes": [
+    "tibial_implant"
+   ],
+   "approved_by": null
+  },
+  "insert_trial": {
+   "instrument_id": "insert_trial",
+   "canonical_name": "Trial insert",
+   "spoken_aliases": [
+    "trial insert",
+    "trial poly"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 70,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "instrial",
+   "use": "Tests the thickness of the bearing. Coloured plastic.",
+   "look_alikes": [
+    "insert_implant"
+   ],
+   "approved_by": null
+  },
+  "cement_gun": {
+   "instrument_id": "cement_gun",
+   "canonical_name": "Cement gun",
+   "spoken_aliases": [
+    "cement"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 290,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "cementgun",
+   "use": "Delivers mixed bone cement.",
+   "orient": true,
+   "look_alikes": [
+    "pulse_lavage"
+   ],
+   "approved_by": null
+  },
+  "femoral_implant": {
+   "instrument_id": "femoral_implant",
+   "canonical_name": "Femoral component, final",
+   "spoken_aliases": [
+    "femoral component",
+    "final femur"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 68,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "femimplant",
+   "use": "Permanent femoral part. Mirror polish, no holes.",
+   "implant": true,
+   "look_alikes": [
+    "femoral_trial"
+   ],
+   "approved_by": null
+  },
+  "tibial_implant": {
+   "instrument_id": "tibial_implant",
+   "canonical_name": "Tibial component, final",
+   "spoken_aliases": [
+    "tibial component",
+    "final tibia"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 72,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "tibimplant",
+   "use": "Permanent tibial part, with a stem.",
+   "implant": true,
+   "look_alikes": [
+    "tibial_trial"
+   ],
+   "approved_by": null
+  },
+  "insert_implant": {
+   "instrument_id": "insert_implant",
+   "canonical_name": "Bearing insert, final",
+   "spoken_aliases": [
+    "insert",
+    "final insert",
+    "poly"
+   ],
+   "default_tray_count": 1,
+   "expected_length_mm": 70,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "insimplant",
+   "use": "Permanent plastic bearing. White.",
+   "implant": true,
+   "look_alikes": [
+    "insert_trial"
+   ],
+   "approved_by": null
+  },
+  "swab": {
+   "instrument_id": "swab",
+   "canonical_name": "Swab",
+   "spoken_aliases": [
+    "swab",
+    "sponge",
+    "mop"
+   ],
+   "default_tray_count": 10,
+   "expected_length_mm": 100,
+   "kits": [
+    "total_knee_draft"
+   ],
+   "model": "swab",
+   "use": "Absorbs blood. Every one is counted.",
+   "soft": true,
+   "approved_by": null
+  }
+ },
+ "kits": {
+  "total_knee_draft": {
+   "description": "Total knee replacement (draft, unapproved)",
+   "instruments": [
+    "scalpel",
+    "toothed_forceps",
+    "mayo_scissors",
+    "needle_holder",
+    "artery_forceps",
+    "kocher_clamp",
+    "curette",
+    "periosteal_elevator",
+    "langenbeck",
+    "suction",
+    "diathermy",
+    "hohmann",
+    "osteotome",
+    "mallet",
+    "bone_nibbler",
+    "impactor",
+    "im_rod",
+    "drill",
+    "saw",
+    "pulse_lavage",
+    "distal_block",
+    "four_in_one",
+    "tibial_jig",
+    "spacer_block",
+    "femoral_trial",
+    "tibial_trial",
+    "insert_trial",
+    "cement_gun",
+    "femoral_implant",
+    "tibial_implant",
+    "insert_implant",
+    "swab"
+   ]
+  }
+ }
+}

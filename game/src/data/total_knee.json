@@ -1,0 +1,532 @@
+{
+ "id": "total_knee_draft",
+ "title": "Total knee replacement",
+ "approved_by": null,
+ "note": "Draft written without Dr Kushal's SOP. Sequence, calls, emergency responses and counts must be approved before nurses train on it.",
+ "kit": "total_knee_draft",
+ "table_rows": [
+  [
+   "scalpel",
+   "toothed_forceps",
+   "mayo_scissors",
+   "needle_holder",
+   "artery_forceps",
+   "kocher_clamp",
+   "curette",
+   "periosteal_elevator",
+   "langenbeck",
+   "suction",
+   "diathermy"
+  ],
+  [
+   "hohmann",
+   "osteotome",
+   "mallet",
+   "bone_nibbler",
+   "impactor",
+   "im_rod",
+   "drill",
+   "saw",
+   "pulse_lavage"
+  ],
+  [
+   "distal_block",
+   "four_in_one",
+   "tibial_jig",
+   "spacer_block",
+   "femoral_trial",
+   "tibial_trial",
+   "insert_trial",
+   "cement_gun",
+   "femoral_implant",
+   "tibial_implant",
+   "insert_implant"
+  ]
+ ],
+ "packs": [
+  {
+   "name": "Basic instrument tray",
+   "faults": [
+    "ok",
+    "indicator",
+    "wrap"
+   ]
+  },
+  {
+   "name": "Knee instrument tray",
+   "faults": [
+    "ok",
+    "wrap",
+    "expiry"
+   ]
+  },
+  {
+   "name": "Power tools",
+   "faults": [
+    "ok",
+    "indicator",
+    "expiry"
+   ]
+  },
+  {
+   "name": "Drapes and gowns",
+   "faults": [
+    "ok",
+    "wrap",
+    "indicator"
+   ]
+  }
+ ],
+ "mayo": {
+  "prompt": "Choose the five items the surgeon will need first.",
+  "items": [
+   "scalpel",
+   "toothed_forceps",
+   "diathermy",
+   "langenbeck",
+   "artery_forceps"
+  ]
+ },
+ "count_rows": [
+  "swab",
+  "blade",
+  "needle",
+  "artery_forceps",
+  "kocher_clamp",
+  "langenbeck",
+  "hohmann"
+ ],
+ "sharps": {
+  "blade": 2,
+  "needle": 3
+ },
+ "steps": [
+  {
+   "id": "skin",
+   "stage": "Opening",
+   "want": "scalpel",
+   "say": "Knife, please.",
+   "hard": "Knife.",
+   "done": "Skin opened down the front of the knee.",
+   "pass": "dish",
+   "form_row": 1
+  },
+  {
+   "id": "grip",
+   "stage": "Opening",
+   "want": "toothed_forceps",
+   "say": "Toothed forceps.",
+   "hard": "Toothed.",
+   "done": "Skin edge lifted.",
+   "form_row": 1
+  },
+  {
+   "id": "coag",
+   "stage": "Opening",
+   "want": "diathermy",
+   "say": "Diathermy.",
+   "hard": "Diathermy.",
+   "done": "Small vessels sealed.",
+   "form_row": 1
+  },
+  {
+   "id": "retract",
+   "stage": "Opening",
+   "want": "langenbeck",
+   "say": "Langenbeck retractor.",
+   "hard": "Langenbeck.",
+   "done": "Wound edge held open.",
+   "form_row": 1
+  },
+  {
+   "id": "lever",
+   "stage": "Exposure",
+   "want": "hohmann",
+   "say": "Hohmann retractor.",
+   "hard": "Hohmann.",
+   "done": "Joint exposed.",
+   "form_row": 3
+  },
+  {
+   "id": "lift",
+   "stage": "Exposure",
+   "want": "periosteal_elevator",
+   "say": "Periosteal elevator.",
+   "hard": "Elevator.",
+   "done": "Soft tissue lifted off the bone.",
+   "form_row": 3
+  },
+  {
+   "id": "spurs",
+   "stage": "Exposure",
+   "want": "bone_nibbler",
+   "say": "Bone nibbler.",
+   "hard": "Nibbler.",
+   "done": "Bone spurs removed.",
+   "form_row": 3
+  },
+  {
+   "id": "open_canal",
+   "stage": "Femur",
+   "want": "drill",
+   "say": "Drill, please.",
+   "hard": "Drill.",
+   "done": "Femoral canal opened.",
+   "form_row": 4
+  },
+  {
+   "id": "rod",
+   "stage": "Femur",
+   "want": "im_rod",
+   "say": "Femoral canal rod.",
+   "hard": "Rod.",
+   "done": "Alignment rod in the canal.",
+   "form_row": 5
+  },
+  {
+   "id": "distal",
+   "stage": "Femur",
+   "want": "distal_block",
+   "say": "Distal femoral cutting block.",
+   "hard": "Distal block.",
+   "done": "Block pinned to the femur.",
+   "form_row": 5
+  },
+  {
+   "id": "distal_cut",
+   "stage": "Femur",
+   "want": "saw",
+   "say": "Saw.",
+   "hard": "Saw.",
+   "done": "First femoral cut made.",
+   "form_row": 6
+  },
+  {
+   "id": "fourinone",
+   "stage": "Femur",
+   "want": "four_in_one",
+   "say": "Four-in-one block.",
+   "hard": "Four in one.",
+   "done": "Finishing block in place.",
+   "form_row": 8
+  },
+  {
+   "type": "add_swabs",
+   "id": "more_swabs",
+   "stage": "Tibia",
+   "n": 5,
+   "form_row": null
+  },
+  {
+   "id": "tibjig",
+   "stage": "Tibia",
+   "want": "tibial_jig",
+   "say": "Tibial cutting jig.",
+   "hard": "Tibial jig.",
+   "done": "Jig lined up along the shin.",
+   "form_row": 10
+  },
+  {
+   "id": "tib_cut",
+   "stage": "Tibia",
+   "want": "saw",
+   "say": "Saw again.",
+   "hard": "Saw.",
+   "done": "Tibial cut made.",
+   "form_row": 10
+  },
+  {
+   "type": "slot",
+   "id": "slot_contaminated",
+   "stage": "Tibia",
+   "emergency": "contaminated",
+   "form_row": 11
+  },
+  {
+   "id": "osteo",
+   "stage": "Tibia",
+   "want": "osteotome",
+   "say": "Osteotome.",
+   "hard": "Osteotome.",
+   "done": "Osteotome set behind the femur.",
+   "form_row": 11
+  },
+  {
+   "id": "mallet1",
+   "stage": "Tibia",
+   "want": "mallet",
+   "say": "And the mallet.",
+   "hard": "Mallet.",
+   "done": "Bone spurs at the back removed.",
+   "form_row": 11
+  },
+  {
+   "id": "gap",
+   "stage": "Tibia",
+   "want": "spacer_block",
+   "say": "Spacer block.",
+   "hard": "Spacer.",
+   "done": "Gap checked, bent and straight.",
+   "form_row": 12
+  },
+  {
+   "id": "trial_f",
+   "stage": "Trials",
+   "want": "femoral_trial",
+   "say": "Trial femur.",
+   "hard": "Trial femur.",
+   "done": "Femoral trial seated.",
+   "form_row": 13
+  },
+  {
+   "id": "trial_t",
+   "stage": "Trials",
+   "want": "tibial_trial",
+   "say": "Trial tibia.",
+   "hard": "Trial tibia.",
+   "done": "Tibial trial seated.",
+   "form_row": 13
+  },
+  {
+   "id": "trial_i",
+   "stage": "Trials",
+   "want": "insert_trial",
+   "say": "Trial insert.",
+   "hard": "Trial poly.",
+   "done": "Knee moves well. Trials come out.",
+   "form_row": 13
+  },
+  {
+   "id": "wash",
+   "stage": "Cementing",
+   "want": "pulse_lavage",
+   "say": "Pulse lavage.",
+   "hard": "Wash.",
+   "done": "Bone washed and dried.",
+   "form_row": 15
+  },
+  {
+   "type": "implant_check",
+   "id": "implants",
+   "stage": "Cementing",
+   "say": "We will take a size four femur, left side.",
+   "correct": "Femoral component · Size 4 · Left",
+   "options": [
+    "Femoral component · Size 4 · Left",
+    "Femoral component · Size 4 · Right",
+    "Femoral component · Size 5 · Left"
+   ],
+   "adds": [
+    "femoral_implant",
+    "tibial_implant",
+    "insert_implant"
+   ],
+   "form_row": 16
+  },
+  {
+   "id": "cement",
+   "stage": "Cementing",
+   "want": "cement_gun",
+   "say": "Cement.",
+   "hard": "Cement.",
+   "done": "Cement on the bone.",
+   "form_row": 17
+  },
+  {
+   "id": "fin_t",
+   "stage": "Cementing",
+   "want": "tibial_implant",
+   "say": "Final tibia.",
+   "hard": "Tibial component.",
+   "done": "Tibial component placed.",
+   "form_row": 17
+  },
+  {
+   "id": "fin_f",
+   "stage": "Cementing",
+   "want": "femoral_implant",
+   "say": "Final femur.",
+   "hard": "Femoral component.",
+   "done": "Femoral component placed.",
+   "form_row": 17
+  },
+  {
+   "id": "impact",
+   "stage": "Cementing",
+   "want": "impactor",
+   "say": "Impactor.",
+   "hard": "Impactor.",
+   "done": "Impactor in position.",
+   "form_row": 17
+  },
+  {
+   "id": "mallet2",
+   "stage": "Cementing",
+   "want": "mallet",
+   "say": "Mallet.",
+   "hard": "Mallet.",
+   "done": "Components seated.",
+   "form_row": 17
+  },
+  {
+   "type": "slot",
+   "id": "slot_cement",
+   "stage": "Cementing",
+   "emergency": "cement",
+   "form_row": 17
+  },
+  {
+   "id": "excess",
+   "stage": "Cementing",
+   "want": "curette",
+   "say": "Curette, for the excess cement.",
+   "hard": "Curette.",
+   "done": "Excess cement cleared.",
+   "form_row": 18
+  },
+  {
+   "id": "fin_i",
+   "stage": "Cementing",
+   "want": "insert_implant",
+   "say": "Final insert.",
+   "hard": "Insert.",
+   "done": "Bearing locked in.",
+   "form_row": 19
+  },
+  {
+   "type": "slot",
+   "id": "slot_bleeding",
+   "stage": "Before closure",
+   "emergency": "bleeding",
+   "form_row": null
+  },
+  {
+   "type": "count",
+   "id": "count_closure",
+   "stage": "Before closure",
+   "title": "Count before closure",
+   "may_miss": true,
+   "rows": [
+    "swab",
+    "blade",
+    "needle",
+    "artery_forceps",
+    "hohmann"
+   ],
+   "form_row": 20
+  },
+  {
+   "id": "suture",
+   "stage": "Closing",
+   "want": "needle_holder",
+   "say": "Needle holder, with the suture.",
+   "hard": "Suture.",
+   "done": "Deep layers closed.",
+   "pass": "dish",
+   "form_row": 21
+  },
+  {
+   "id": "cut_suture",
+   "stage": "Closing",
+   "want": "mayo_scissors",
+   "say": "Scissors.",
+   "hard": "Scissors.",
+   "done": "Skin closed.",
+   "form_row": 21
+  },
+  {
+   "type": "count",
+   "id": "count_final",
+   "stage": "Final count",
+   "title": "Final count",
+   "may_miss": false,
+   "rows": [
+    "swab",
+    "blade",
+    "needle"
+   ],
+   "form_row": null
+  }
+ ],
+ "emergencies": {
+  "contaminated": {
+   "title": "An instrument falls",
+   "speaker": "Surgeon",
+   "say": "That retractor has just slipped off the table.",
+   "ask": "What do you do with it?",
+   "right": "Leave it off the field, tell the circulating nurse, get a sterile replacement and keep the dropped one in the count",
+   "wrong": [
+    "Wipe it with an antiseptic swab and put it back on your table",
+    "Have it taken out of the room and strike it off the count"
+   ],
+   "why": "A dropped instrument is no longer sterile, but it still has to be accounted for."
+  },
+  "bleeding": {
+   "title": "Bleeding",
+   "speaker": "Surgeon",
+   "urgent": true,
+   "intro": "Tourniquet is down. Bleeding at the back.",
+   "steps": [
+    {
+     "id": "b1",
+     "stage": "Bleeding",
+     "want": "swab",
+     "say": "Swab, quickly!",
+     "hard": "Swab, quickly!",
+     "done": "Pressure on the bleeding point.",
+     "urgent": true
+    },
+    {
+     "id": "b2",
+     "stage": "Bleeding",
+     "want": "artery_forceps",
+     "say": "Artery forceps!",
+     "hard": "Artery!",
+     "done": "Vessel clamped.",
+     "urgent": true
+    },
+    {
+     "id": "b3",
+     "stage": "Bleeding",
+     "want": "diathermy",
+     "say": "Diathermy!",
+     "hard": "Diathermy!",
+     "done": "Bleeding controlled.",
+     "urgent": true
+    }
+   ]
+  },
+  "cement": {
+   "title": "The patient’s pressure drops",
+   "speaker": "Anaesthetist",
+   "urgent": true,
+   "say": "Pressure is falling and so is the oxygen. Surgeons, please stop.",
+   "ask": "What do you do first?",
+   "right": "Stop passing, stay sterile, clear loose instruments off the patient and follow the team’s instructions",
+   "wrong": [
+    "Pass the next instrument quickly so the operation finishes sooner",
+    "Leave the sterile table to help with the airway"
+   ],
+   "why": "A sudden drop around cementing can be a cement reaction. The anaesthetist leads. A sterile, ready table keeps every option open."
+  },
+  "missing_swab": {
+   "title": "The count does not match",
+   "speaker": "You",
+   "ask": "You are one swab short. What do you do?",
+   "right": "Tell the surgeon now, pause the closure, and search the wound, table and floor",
+   "wrong": [
+    "Finish the closure and count again afterwards",
+    "Record the expected number, because the first count was correct"
+   ],
+   "why": "Closure waits until the swab is found. If the search fails, local policy usually calls for an X-ray.",
+   "found": "The swab is found under the edge of the drape. The count is correct."
+  }
+ },
+ "form": "https://claude.ai/artifact/FaTsLW8eVC1SokidWGhhpq",
+ "form_rows_not_in_game": {
+  "2": "Fresh knife",
+  "7": "Femoral sizer",
+  "9": "Box guide",
+  "14": "Keel punch"
+ }
+}
