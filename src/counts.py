@@ -10,7 +10,8 @@ pictures in state/counts/<session_id>/:
 
   session_id, kit_name, status      OPEN -> PRE_LOCKED -> (DISCREPANCY ->) RECONCILED
   pre_op                            the opening count: tray picture, items
-                                    (box, thumbnail, verdict), counts
+                                    (box, thumbnail, verdict), counts, and how
+                                    they differ from the kit's expected counts
   post_op_attempts[]                each closing scan: its items, the diff
                                     against pre_op, resolution notes
   sign_offs[]                       who confirmed what, when (optional initials)
@@ -189,6 +190,23 @@ def diff_counts(pre: dict[str, int], items: list[dict]) -> dict:
         "post_total": len(items),
         "balanced": not missing and not extra and not unverified and not overlaps,
     }
+
+
+def diff_expected(expected: dict[str, int | None], counts: dict[str, int]) -> dict:
+    """The opening count against the kit list: short (fewer than expected),
+    over (more, or not in the kit at all), and unset (the library gives no
+    expected count, so that instrument is not checked). A tool the camera
+    misses at both counts matches itself; only this comparison shows it."""
+    short, over, unset = {}, {}, []
+    for i in sorted(set(expected) | set(counts)):
+        want, got = expected.get(i, 0), counts.get(i, 0)
+        if want is None:
+            unset.append(i)
+        elif got < want:
+            short[i] = want - got
+        elif got > want:
+            over[i] = got - want
+    return {"short": short, "over": over, "unset": unset}
 
 
 def missing_refs(pre_items: list[dict], post_items: list[dict], instrument_id: str, n: int) -> list[dict]:
@@ -488,9 +506,22 @@ def recount(capture: dict, pre: dict[str, int] | None = None) -> dict:
     capture["total"] = len(items)
     capture["unverified"] = sum(1 for it in items if it.get("status") != "VERIFIED" or not it.get("instrument_id"))
     capture["overlaps"] = sum(1 for it in items if it.get("overlap"))
+    if capture.get("expected") is not None:
+        capture["expected_diff"] = diff_expected(capture["expected"], capture["counts"])
     if pre is not None:
         capture["diff"] = diff_counts(pre, items)
     return capture
+
+
+def keep_manual(capture: dict, before: dict | None) -> None:
+    """A recount that gives no manual count keeps the one given before: a
+    disagreement does not go away by scanning again without it."""
+    if capture.get("manual_total") is None:
+        capture["manual_total"] = (before or {}).get("manual_total")
+
+
+def manual_differs(capture: dict) -> bool:
+    return capture.get("manual_total") is not None and capture["manual_total"] != capture.get("total")
 
 
 def record_pre(session: dict, capture: dict) -> dict:
@@ -498,6 +529,7 @@ def record_pre(session: dict, capture: dict) -> dict:
     if session["status"] != OPEN:
         raise ValueError(f"the pre-op count of {session['session_id']} is already locked ({session['status']})")
     capture.setdefault("confirmed_at", None)
+    keep_manual(capture, session.get("pre_op"))
     session["pre_op"] = recount(capture)
     return session["pre_op"]
 
@@ -511,6 +543,7 @@ def record_post(session: dict, capture: dict) -> dict:
                          + ("lock the pre-op count first" if session["status"] == OPEN else "it is closed"))
     check_signed(session)
     attempt = {**capture, "attempt": len(session["post_op_attempts"]) + 1, "resolution_notes": [], "confirmed_at": None}
+    keep_manual(attempt, current(session, "post"))
     recount(attempt, session["pre_op"]["counts"])
     session["post_op_attempts"].append(attempt)
     session["status"] = PRE_LOCKED if attempt["diff"]["balanced"] else DISCREPANCY
@@ -525,9 +558,10 @@ def current(session: dict, phase: str) -> dict | None:
 
 def blockers(session: dict, phase: str, note: str = "", override_overlap: bool = False) -> list[str]:
     """What stands between this count and a person's confirmation. A
-    discrepancy can be closed only with a resolution note, written after
-    the manual count resolved it; amber items must be fixed (named), and a
-    pile separated (or explicitly overridden)."""
+    discrepancy (with the pre-op count, the kit list or the manual count) can
+    be passed only with a note, written after the manual count resolved it;
+    amber items must be fixed (named), and a pile separated (or explicitly
+    overridden)."""
     capture = current(session, phase)
     out = []
     if capture is None:
@@ -542,6 +576,13 @@ def blockers(session: dict, phase: str, note: str = "", override_overlap: bool =
         out.append(f"{capture['unverified']} UNVERIFIED: tap the amber box or say \"correct number N to ...\"")
     if phase == "pre" and not capture.get("total"):
         out.append("nothing was counted")
+    if manual_differs(capture) and not note.strip():
+        out.append(f"the manual count is {capture['manual_total']}, Sankalpa saw {capture['total']}: the manual count rules. "
+                   "Recount (--manual N if it was corrected), or confirm with a note")
+    expected = capture.get("expected_diff") or {}
+    if phase == "pre" and (expected.get("short") or expected.get("over")) and not note.strip():
+        out.append("differs from the kit's expected counts: check the tray and recount, correct the kit list, "
+                   "or confirm with a note saying why")
     if phase == "post":
         d = capture["diff"]
         if (d["missing"] or d["extra"]) and not note.strip():
@@ -611,7 +652,12 @@ def summary_lines(session: dict, phase: str, names: dict[str, str]) -> list[str]
     name = lambda i: names.get(i, i)  # noqa: E731
     lines = []
     if phase == "pre":
-        lines.append(f"PRE-OP: {capture['total']} item{'s' if capture['total'] != 1 else ''} seen ({session['kit_name']})")
+        expected = capture.get("expected_diff") or {}
+        differs = ": DIFFERS FROM THE KIT LIST" if expected.get("short") or expected.get("over") else ""
+        lines.append(f"PRE-OP: {capture['total']} item{'s' if capture['total'] != 1 else ''} seen ({session['kit_name']}){differs}")
+        lines += [f"  SHORT {n} \u00d7 {name(i)} (kit list: {capture['expected'][i]})" for i, n in expected.get("short", {}).items()]
+        lines += [f"  OVER {n} \u00d7 {name(i)} (kit list: {capture['expected'].get(i, 0)})" for i, n in expected.get("over", {}).items()]
+        lines += [f"  {name(i)}: no expected count in the kit list, not checked" for i in expected.get("unset", [])]
         lines += [f"  {n} \u00d7 {name(i)}" for i, n in capture["counts"].items()]
     else:
         d = capture["diff"]
@@ -621,6 +667,9 @@ def summary_lines(session: dict, phase: str, names: dict[str, str]) -> list[str]
         lines += [f"  MISSING {n} \u00d7 {name(i)}" for i, n in d["missing"].items()]
         lines += [f"  EXTRA {n} \u00d7 {name(i)}" for i, n in d["extra"].items()]
         lines += [f"  matched {n} \u00d7 {name(i)}" for i, n in d["matched"].items()]
+    if capture.get("manual_total") is not None:
+        lines.append(f"  manual count {capture['manual_total']}: "
+                     + (f"DISAGREES, Sankalpa saw {capture['total']}" if manual_differs(capture) else "agrees"))
     if capture.get("unverified"):
         lines.append(f"  {capture['unverified']} UNVERIFIED (amber): check by eye")
     if capture.get("overlaps"):

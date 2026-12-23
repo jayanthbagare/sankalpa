@@ -20,11 +20,13 @@ pub const ASSIST: &str = "Assistive count verification aid only: it does not rep
                           If it disagrees with the manual count, the manual count and your discrepancy procedure win.";
 
 pub const USAGE: &str = "usage: sankalpa count --phase pre|post [--session ID] [--kit KIT] [--source SRC]
-                      [--initials AB/CD] [--note TEXT] [--override-overlap] [--no-confirm]
-       sankalpa count --recount [--session ID]
+                      [--manual N] [--initials AB/CD] [--note TEXT] [--override-overlap] [--no-confirm]
+       sankalpa count --recount [--session ID] [--manual N]
        sankalpa count --fix N [INSTRUMENT]      name an amber item (no name: its best guess)
        sankalpa count --show [ID] | --list
   An assistive cross-check beside the mandatory manual count, never instead of it.
+  --manual N: your own count of the tray's instruments, made before this one; a difference blocks the lock.
+  The pre-op count is also compared with the kit's expected counts; a difference needs a recount or a --note.
   Hands out of the tray first. Nothing is locked or reconciled until you confirm it.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +114,8 @@ pub struct CountArgs {
     pub source: Option<String>,
     pub initials: Option<String>,
     pub note: Option<String>,
+    /// The staff's own count of the instruments on the tray.
+    pub manual: Option<u32>,
     pub override_overlap: bool,
     /// Ask a person to confirm afterwards (`--no-confirm`: count and show only).
     pub confirm: bool,
@@ -146,6 +150,7 @@ pub fn parse(args: &[String]) -> Result<CountCommand, String> {
         source: None,
         initials: None,
         note: None,
+        manual: None,
         override_overlap: false,
         confirm: true,
         voice: false,
@@ -167,6 +172,7 @@ pub fn parse(args: &[String]) -> Result<CountCommand, String> {
                     "--kit" => out.kit = Some(value),
                     "--source" => out.source = Some(value),
                     "--initials" => out.initials = Some(value),
+                    "--manual" => out.manual = Some(value.parse().map_err(|_| format!("--manual {value}: a whole number of instruments"))?),
                     "--note" => out.note = Some(value).filter(|n| !n.is_empty()),
                     other => return Err(format!("unknown option {other}")),
                 }
@@ -188,6 +194,9 @@ impl CountArgs {
             if let Some(value) = value {
                 m[key] = json!(value);
             }
+        }
+        if let Some(manual) = self.manual {
+            m["manual"] = json!(manual);
         }
         if self.override_overlap {
             m["override_overlap"] = json!(true);
@@ -281,8 +290,32 @@ pub struct Capture {
     pub unverified: u32,
     #[serde(default)]
     pub overlaps: u32,
+    /// The kit list this pre-op count was compared with (null: no number set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<BTreeMap<String, Option<u32>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_diff: Option<ExpectedDiff>,
+    /// The staff's own count, when they gave it.
+    #[serde(default)]
+    pub manual_total: Option<u32>,
     #[serde(default)]
     pub confirmed_at: Option<String>,
+}
+
+/// The pre-op count against the kit's expected counts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpectedDiff {
+    pub short: BTreeMap<String, u32>,
+    pub over: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub unset: Vec<String>,
+}
+
+impl Capture {
+    fn manual_line(&self) -> Option<String> {
+        let n = self.manual_total?;
+        Some(format!("  manual count {n}: {}", if n == self.total { "agrees" } else { "DISAGREES" }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,6 +401,12 @@ impl Session {
             let state = if pre.confirmed_at.is_some() { "locked" } else { "not confirmed" };
             out.push(format!("pre-op {} ({state}): {} seen, {} unverified", pre.captured_at, pre.total, pre.unverified));
             out.extend(pre.counts.iter().map(|(id, n)| format!("  {n} × {id}")));
+            if let Some(d) = &pre.expected_diff {
+                out.extend(d.short.iter().map(|(id, n)| format!("  SHORT of kit list {n} × {id}")));
+                out.extend(d.over.iter().map(|(id, n)| format!("  OVER kit list {n} × {id}")));
+                out.extend(d.unset.iter().map(|id| format!("  {id}: no expected count, not checked")));
+            }
+            out.extend(pre.manual_line());
         }
         for a in &self.post_op_attempts {
             let d = &a.diff;
@@ -375,6 +414,7 @@ impl Session {
             out.push(format!("post-op scan {} {}: {head} ({} seen / {} at pre-op)", a.attempt, a.capture.captured_at, d.post_total, d.pre_total));
             out.extend(d.missing.iter().map(|(id, n)| format!("  MISSING {n} × {id}")));
             out.extend(d.extra.iter().map(|(id, n)| format!("  EXTRA {n} × {id}")));
+            out.extend(a.capture.manual_line());
             if d.unverified > 0 {
                 out.push(format!("  {} UNVERIFIED", d.unverified));
             }
@@ -397,7 +437,8 @@ impl Session {
         for s in &self.sign_offs {
             let who = s.initials.as_deref().unwrap_or("no initials");
             let extra = if s.override_overlap { " (overlap overridden)" } else { "" };
-            out.push(format!("signed off {} at {} by {who}{extra}", s.phase, s.confirmed_at));
+            let why = s.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default();
+            out.push(format!("signed off {} at {} by {who}{extra}{why}", s.phase, s.confirmed_at));
         }
         out.join("\n")
     }
@@ -610,6 +651,8 @@ mod tests {
             json!({"cmd": "count", "phase": "post", "session": "20261221-093000-general_laparotomy",
                    "note": "Kocher sent with specimen", "override_overlap": true})
         );
+        let Ok(CountCommand::Count(a)) = parse(&s(&["--phase", "pre", "--manual", "12"])) else { panic!() };
+        assert_eq!(a.message(), json!({"cmd": "count", "phase": "pre", "manual": 12}));
         let Ok(CountCommand::Count(a)) = parse(&s(&["--recount"])) else { panic!() };
         assert_eq!(a.message(), json!({"cmd": "count", "phase": "recount"}));
         assert_eq!(parse(&s(&["--phase", "post-op"])).map(|c| matches!(c, CountCommand::Count(CountArgs { phase: Phase::Post, .. }))), Ok(true));
@@ -626,6 +669,8 @@ mod tests {
             (&["--phase", "during"][..], "pre or post"),
             (&["--phase"][..], "needs a value"),
             (&["--phase", "pre", "--colour", "red"][..], "unknown option --colour"),
+            (&["--phase", "pre", "--manual", "ten"][..], "whole number"),
+            (&["--phase", "pre", "--manual", "-1"][..], "whole number"),
             (&["--fix"][..], "box number"),
             (&["--fix", "three"][..], "box number"),
         ] {
@@ -676,6 +721,8 @@ mod tests {
         let pre = session.pre_op.as_ref().unwrap();
         assert_eq!((pre.total, pre.counts["kocher_clamp"], pre.items[0].bbox.len()), (3, 2, 4));
         assert!(pre.confirmed_at.is_some());
+        assert_eq!(pre.expected_diff.as_ref().unwrap().short, BTreeMap::from([("kocher_clamp".to_string(), 1)]));
+        assert_eq!((pre.expected.as_ref().unwrap()["kocher_clamp"], pre.manual_total), (Some(3), Some(3)));
         let post = &session.post_op_attempts[0];
         assert_eq!((post.attempt, post.diff.balanced), (1, false));
         assert_eq!(post.diff.missing, BTreeMap::from([("kocher_clamp".to_string(), 1)]));
@@ -691,11 +738,17 @@ mod tests {
         assert!(json["pre_op"]["items"][0].get("box").is_some());
         let again = Session::parse(&json.to_string()).unwrap();
         assert_eq!(again, session);
+        // A session from before the kit-list check still reads.
+        let mut old = json.clone();
+        for key in ["expected", "expected_diff", "manual_total"] {
+            old["pre_op"].as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(Session::parse(&old.to_string()).unwrap().pre_op.unwrap().expected_diff, None);
         // Every status the daemon writes.
         for (word, status) in [("OPEN", Status::Open), ("PRE_LOCKED", Status::PreLocked), ("RECONCILED", Status::Reconciled)] {
             assert_eq!(serde_json::to_value(status).unwrap(), json!(word));
         }
         let text = session.describe();
-        assert!(text.contains("MISSING 1 × kocher_clamp") && text.contains("signed off pre") && text.contains(ASSIST), "{text}");
+        assert!(text.contains("MISSING 1 × kocher_clamp") && text.contains("signed off pre") && text.contains("SHORT of kit list 1 × kocher_clamp") && text.contains(ASSIST), "{text}");
     }
 }
