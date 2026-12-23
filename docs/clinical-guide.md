@@ -18,8 +18,8 @@ is for the system owner.
 > - Whenever Sankalpa and your manual count disagree, **the manual count wins**. Follow your facility's
 >   count-discrepancy procedure (recount, search, imaging, escalation) exactly as you would without Sankalpa.
 > - An amber box (**UNVERIFIED** or **VERIFY**) means Sankalpa is unsure. Treat that item as **not identified**.
-> - Its accuracy has **not yet been measured** on real surgical instruments in a real operating room. The default
->   thresholds are starting values. Report every wrong or missed name (see [Reporting problems](#reporting-problems)).
+> - Its accuracy has **not yet been measured** on real surgical instruments in a real operating room. It has only been
+>   tested on made-up videos of trays and computer-made voices (Part 12). The default thresholds are starting values. Report every wrong or missed name (see [Reporting problems](#reporting-problems)).
 > - Use it only in areas your facility has approved for this trial. Keep patients out of the camera's view.
 
 ---
@@ -49,6 +49,7 @@ A camera looks down at an instrument mat or tray. Sankalpa:
 - **Recognises instruments you have taught it.** Teaching one takes about half a minute: you show it to the camera
   3 to 5 times. No photo collections and no special training runs.
 - **Counts what is on the mat** and compares the result with the number the tray should hold.
+- **Points out an instrument you name.** Say "Sankalpa, track the trocar" and it is boxed in the picture.
 - **Checks look-alikes.** For instruments that look almost the same (for example, two kinds of steel forceps), it
   compares the tips, the overall shape and, if a ruler marker is on the mat, the length. When it cannot tell, it says
   **UNVERIFIED** instead of guessing.
@@ -144,6 +145,10 @@ In camera mode, the **Sankalpa camera** window shows the live picture with boxes
 | `HANDS IN FRAME` (amber edge) | A hand is in view, or was a moment ago. Wait |
 | `2 UNVERIFIED` | Two items could not be identified with confidence. Check them by eye |
 | `1 TO VERIFY` | One item could be either of two names. Check it by eye |
+| `LOOKING FOR: Trocar` | You named an instrument and Sankalpa is taking a close look. This takes some seconds |
+| `Trocar: 1 in view` | It was found and boxed in blue |
+| `Trocar: 1 to check` | It may be the item in the amber box. Check it by eye |
+| `Trocar: not seen, and 2 here could not be identified` | Sankalpa did not find it. **It may still be there**: look, starting with the items it could not identify |
 | `View 2/4 taken: turn or flip...` | Enrollment is running; this line tells you the next step |
 
 ### The boxes
@@ -151,7 +156,8 @@ In camera mode, the **Sankalpa camera** window shows the live picture with boxes
 | Box | Meaning |
 | :--- | :--- |
 | **Orange box, name on an orange tag** | Identified. For an enrolled instrument the tag starts with its **number**, e.g. `#3 Metzenbaum scissors` |
-| **Amber box, `UNVERIFIED`** | Sankalpa cannot name this item with confidence. The text in brackets, e.g. `(Adson forceps?)`, is only its best guess. **Treat it as unidentified** |
+| **Blue double box** | The instrument you asked for by name |
+| **Amber box, `UNVERIFIED`** | Sankalpa cannot name this item with confidence. A name with a question mark, e.g. `UNVERIFIED: Adson forceps?`, is only its best guess. **Treat it as unidentified** |
 | **Amber box, `VERIFY`** | Two names scored almost the same on this item. Check it by eye |
 | `HELD` on the tag | A hand is on this item |
 | **Thin, dim outline** | The item has just left view. It is drawn for a moment but **not counted** |
@@ -231,8 +237,9 @@ message reads: *"TEST: put the Metzenbaum scissors among other tools and say 'Sa
 
 1. Put the new instrument on the mat **together with other instruments**, including any that look similar.
 2. Say **"Sankalpa, track the Metzenbaum"** (or one of its aliases).
-3. Check that the box sits on **the right instrument**, with **its name**, and not on the look-alikes.
-4. Move it around and flip it. The box should follow it.
+3. Wait for the close look. Check that the **blue box** sits on **the right instrument**, with **its name**, and not on
+   the look-alikes. An amber box means Sankalpa is not sure yet.
+4. Move it a little: the box follows. Flip it or move it far: the box goes, and comes back after the next look.
 5. Say **"Sankalpa, clear focus"** to finish.
 
 If the box lands on a different instrument, or the new instrument shows `UNVERIFIED` when it is alone and still:
@@ -293,7 +300,9 @@ Use this together with, never instead of, your standard count.
    hidden under others, under towels or inside containers are **not counted**.
 2. **All hands out of view.** Wait for `TRAY CLEAR`.
 3. Wait about **2 seconds**: an item is counted only after it has been steadily in view.
-4. Say **"Sankalpa, count the tray."**
+4. Say **"Sankalpa, count the tray."** This quick count uses only the live view, which misses many instruments on a
+   full or soiled tray. For a count to compare with your own, use **"lock pre-op count"** (6.5): it looks far more
+   closely.
 5. Sankalpa checks each instrument and shows a notification, for example:
 
    > **5 counted** — 2 Metzenbaum scissors · 2 DeBakey forceps · 1 UNVERIFIED · missing: 1 Kocher clamp
@@ -323,7 +332,8 @@ requires. Sankalpa never locks or reconciles a count by itself: a person confirm
 
 1. Lay the kit's instruments out, separated, with all hands away. Wait for `TRAY CLEAR`.
 2. Say **"Sankalpa, lock pre-op count."** (At the workstation: `sankalpa count --phase pre`.) Sankalpa watches the
-   tray for about 2 seconds, checks every instrument, and saves a picture of the tray and of each instrument.
+   tray for about 2 seconds, takes a close look, checks every instrument, and saves a picture of the tray and of each
+   instrument. Without a graphics card this can take up to half a minute.
    - **"Hands detected — clear tray to count"**: nothing was counted. Hands away, then say it again.
    - A **red box "OVERLAPPING TOOLS — PLEASE SEPARATE"**: something looks like several instruments lying on each
      other. Separate them and say **"Sankalpa, recount."** (The workstation can override with
@@ -356,8 +366,9 @@ requires. Sankalpa never locks or reconciles a count by itself: a person confirm
 
    A **MISSING vs PRE-OP** panel shows, for every missing instrument, its own picture from the opening count and where
    on the tray it lay.
-3. **Say the missing instrument's name** ("Sankalpa, where is the Kocher?" or "track the Kocher") to hear, for example,
-   *"Kocher clamp: not currently visible — last seen in bottom-left of the tray at 10:42:17."*
+3. **Say the missing instrument's name** ("Sankalpa, where is the Kocher?" or "track the Kocher"). If the close look finds
+   it, it is boxed in blue, or in amber when unsure. If not, the message reads, for example, *"Kocher clamp: not seen, and
+   1 here could not be identified"*, followed by where and when it was last seen, if it was.
 4. Found it? Put it on the tray and say **"Sankalpa, recount."** When the scan matches and the manual count agrees,
    confirm in the **CONFIRM POST-OP COUNT** window: the session is **RECONCILED**.
 5. Still a **DISCREPANCY**? Follow your facility's discrepancy procedure. The scan cannot be confirmed until it matches,
@@ -387,8 +398,11 @@ wrong thing. If a wrong correction happens, tell the system owner (Part 10.3).
 
 ## Part 8 — Voice commands
 
-Start every command with **"Sankalpa"**. Speak normally. Instrument names may be said by any alias, and common
-mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understood.
+Start every command with **"Sankalpa"**. Speak normally.
+
+**Instrument names** may be said by any alias, in full, or short: "saw blade" for *Stryker saw blade*, "curved retractor"
+for *Curved blade retractor*. Common mishearings (Metzenbaum, DeBakey, Kocher, Mixter) are still understood. A short name
+that fits two instruments, such as "drill bit" when the kit has two, is not taken for either: say the rest of the name.
 
 | Say | What happens |
 | :--- | :--- |
@@ -399,7 +413,7 @@ mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understoo
 | "Sankalpa, verify post-op count" | Take a closing scan and compare it with the opening count (6.5) |
 | "Sankalpa, recount" | Take the last count again (after separating instruments or finding one) |
 | "Sankalpa, where is the Kocher?" | Box it if it is in view, or say where it was last seen. "Not seen" does not mean it is not there: look |
-| "Sankalpa, fix number 3" | Accept the name shown on amber box #3 (same as tapping it) |
+| "Sankalpa, fix number 3" (or "confirm number 3") | Accept the name shown on amber box #3 (same as tapping it) |
 | "Sankalpa, correct number 3 to Metzenbaum" | Box #3 is a Metzenbaum; learn from it |
 | "Sankalpa, enroll new instrument called DeBakey forceps" | Start teaching a new instrument (Part 4) |
 | "Sankalpa, clear focus" / "remove focus" / "show all" / "reset view" | Stop, clear everything from the screen, start the count over |
@@ -422,6 +436,8 @@ mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understoo
 | "not enrolled: …" | That instrument is not in the library, or not in the active kit | `sankalpa enroll --list`; switch kit, or enroll it |
 | Voice commands do nothing | The listener is off, or the microphone is muted | `sankalpa toggle-listener`; check the microphone; watch `journalctl --user -u freefall-listener -f` |
 | An instrument is not boxed at all | Hidden, overlapping, at the edge of the view, or not enrolled | Spread the instruments out; check it is in the active kit; re-teach it with views like its usual position |
+| You name an instrument and get no box | The close look is still running (`LOOKING FOR`), a hand is in view, or it was not found | Wait some seconds with hands away; read the status bar; look yourself |
+| Naming an instrument does something else, or boxes nothing | The name was misheard, or fits two instruments | Say the full name, or add the way your team says it as an alias (Part 5) |
 | Many `UNVERIFIED` boxes | Lighting differs from enrollment, glare, or a dirty or wet instrument | Fix the lighting; make corrections (Part 7); re-teach in current conditions |
 | Two boxes on one instrument | The instrument is partly hidden, or glare splits it | Re-position it; report it if it persists |
 | Count changes while nobody touches the tray | Items at the edge of view, moving shadows, flickering light | Keep everything well inside the view; steady the lighting |
@@ -471,6 +487,7 @@ In `config/listener.toml`:
 | `tracker_consensus_window_s` | `1.5` | How long an item must be seen before it counts |
 | `tracker_tray_clear_s` | `1.0` | How long without hands before `TRAY CLEAR` |
 | `tracker_enroll_shots` | `4` | Views per instrument (3–5) |
+| `tracker_point_every_s` | `5.0` | Seconds between two close looks for an instrument asked for by name |
 
 Change one setting at a time, test it with a known tray, and record what was changed and why.
 
@@ -515,6 +532,11 @@ These reports are how the trial is evaluated and how the settings get tuned.
 ## Part 12 — Known limitations
 
 - **Not validated** for clinical use (see the safety notice at the top).
+- **Tested only on made-up material** (23 December 2026): videos made from photos of 12 instruments, with drawn blood,
+  and computer-made voices. There, of 195 instruments, the close look boxed 193 and gave none a wrong name for certain,
+  but asked a person to check 27; and 159 of 160 spoken requests were understood. Expect worse on a real tray, in a
+  loud room, or through a mask.
+- **Not instant without a graphics card:** a close look for a named instrument took 8 to 24 seconds in those tests.
 - Sees only what the camera sees: **stacked, overlapping, covered or partly visible items** may be missed or
   miscounted.
 - **Very small items** (needles, small sponges, clips) are not reliable at normal camera heights. Do not rely on it for
@@ -542,6 +564,7 @@ Print this page and keep it by the workstation.
 
 **Boxes**
 - Orange `#3 Name` = identified
+- **Blue** = the instrument you asked for by name
 - **Amber `UNVERIFIED` / `VERIFY` = not identified: check by eye**
 - Dim outline = leaving view, not counted
 
@@ -549,9 +572,11 @@ Print this page and keep it by the workstation.
 1. Hands out → "**Sankalpa, lock pre-op count**" → compare with manual count → initials → **Confirm**
 2. Closing: "**Sankalpa, verify post-op count**"
 3. Green = matched · Magenta EXTRA · Amber = name it · **Red = overlapping: separate, "recount"**
-4. Missing? Look at the **MISSING vs PRE-OP** picture; "**Sankalpa, where is the** <name>?"
+4. Missing? Look at the **MISSING vs PRE-OP** picture; "**Sankalpa, where is the** <name>?" ("Not seen" is not "not there")
 5. Found → "**Sankalpa, recount**" → manual count agrees → initials → **Confirm** (RECONCILED)
 6. Still different → **your discrepancy procedure**. Nothing is final until a person confirms it.
+
+**Find one**: "Sankalpa, **track the** <name>" → blue box = found, amber = check by eye
 
 **Fix a name**: "Sankalpa, **correct number 3 to** Metzenbaum" (amber box: tap it, or "**fix number 3**")
 

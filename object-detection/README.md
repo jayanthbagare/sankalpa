@@ -79,7 +79,7 @@ The `object-detection/models/` folder is created automatically at runtime when m
 
 ## Vision Bridge & Launching with Sankalpa
 
-Sankalpa discovers this folder automatically at `sankalpa/object-detection/` (or via `SANKALPA_VISION_DIR`) and runs `object-detection/.venv/Scripts/python.exe main.py --bridge-port <port>`.
+Sankalpa discovers this folder automatically at `sankalpa/object-detection/` (or via `SANKALPA_VISION_DIR`) and runs its `main.py --bridge-port <port>` with `object-detection/.venv`'s Python.
 
 - **Default TCP bind:** `127.0.0.1:47614` (override via `SANKALPA_VISION_PORT` env var or `--bridge-port PORT`).
 - **Supported bridge commands (line-delimited JSON):** `ping`, `state` / `status`, `ask`, `focus`, `clear_focus`, `quit`.
@@ -184,7 +184,10 @@ All runtime settings live in `AppConfig` (`config.py`), with key settings expose
 
 ## Testing Voice Commands
 
-Once the window is open, say these to Sankalpa, after its wake word:
+Once the window is open, say these to Sankalpa, after its wake word. Instruments and trays are never asked here: those
+requests go to Sankalpa's tracker. The rows marked † are understood by this app but not sent to it by voice: Sankalpa
+takes them as requests of its own (a spoken "quit" acts on the computer). Type them instead, for example
+`sankalpa vision "What is the status?"`, and say *"stop object detection"* to close the window.
 
 | Example Question | Grounded Response Behavior |
 |---|---|
@@ -192,7 +195,7 @@ Once the window is open, say these to Sankalpa, after its wake word:
 | *"Show all"* / *"Clear focus"* / *"Remove focus"* | Removes the focus filter and restores normal display |
 | *"What colors do you see?"* / *"What color is the pen?"* | Reports detected colors of visible or held items |
 | *"Am I holding the blue pen?"* | Checks holding specifically on that color + object (multi-word targets supported, e.g., *"red cell phone"*) |
-| *"What is on screen?"* / *"What are there on screen?"* / *"What objects can you see?"* | Lists all detected objects with color and counts (e.g., *"I can see 1 red pen, 1 blue pen, and 1 person."*) |
+| *"What objects can you see?"* (also † *"What is on screen?"*) | Lists all detected objects with color and counts (e.g., *"I can see 1 red pen, 1 blue pen, and 1 person."*) |
 | *"Am I holding a pen?"* | Answers *"Yes, you are holding a pen."* ONLY when a pen is spatially associated with an unobstructed hand; otherwise says *"I can see a pen, but it does not appear to be held."* or *"No, I cannot detect a pen."* |
 | *"What am I holding?"* | Reports whichever holdable object(s) are currently in your hand. |
 | *"Am I holding my phone?"* | Checks `cell phone` holding status (using spoken aliases in `config.py`). |
@@ -200,11 +203,11 @@ Once the window is open, say these to Sankalpa, after its wake word:
 | *"Are there two pens?"* / *"How many pens can you see?"* | Checks exact object count or lists matching items in the latest frame. |
 | *"Is there a red pen and a blue pen?"* | Checks compound multi-color queries individually without guessing. |
 | *"Is my hand visible?"* | Reports how many hands MediaPipe currently sees. |
-| *"What is the status?"* | Summarizes objects, hand visibility, and held items. |
-| *"Help"* / *"Repeat"* / *"Recalibrate mic"* | Lists example voice questions, repeats the last answer, or recalibrates mic sensitivity |
-| *"Quit"* / *"Exit"* | Speaks goodbye and shuts down cleanly. |
+| † *"What is the status?"* | Summarizes objects, hand visibility, and held items. |
+| † *"Help"* / *"Repeat"* / *"Recalibrate mic"* | Lists example voice questions, repeats the last answer, or recalibrates mic sensitivity |
+| † *"Quit"* / *"Exit"* | Speaks goodbye and shuts down cleanly. |
 
-> **Dynamic Open-Vocabulary Lookup:** If you ask about an item not yet in `DEFAULT_TARGET_CLASSES` (for example, *"Can you see a stapler?"* or *"Do you see a banana?"*), the assistant dynamically registers that class on the running YOLO-World detector so subsequent frames detect it.
+> **Dynamic Open-Vocabulary Lookup:** If you ask about an item not yet in `DEFAULT_TARGET_CLASSES` (for example, *"Is there a stapler?"*), the assistant dynamically registers that class on the running YOLO-World detector so subsequent frames detect it.
 
 ---
 
@@ -222,7 +225,7 @@ A visible object is **never** assumed to be held just because its bounding box i
 
 ## Automated Tests
 
-Install `pytest` inside your `.venv` (if not already present) and run the offline test suite (no webcam or microphone needed):
+Install `pytest` inside your `.venv` (if not already present) and run the offline test suite (no webcam or microphone needed). It also runs on GitHub on every push:
 
 ```powershell
 pip install pytest

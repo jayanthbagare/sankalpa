@@ -10,7 +10,8 @@ that needs ultralytics and OpenCV. The `sankalpa` program (rs/) understands
 the spoken request, starts the daemon and talks to it over a socket, one
 JSON message per line.
 
-Everything runs on this computer; no screenshot leaves it. A daemon keeps an
+Everything runs on this computer, but for the one question below, which
+`tracker_ask_model = false` switches off. A daemon keeps an
 open-vocabulary detector (YOLOE, text prompted) loaded, so a new request only
 has to encode its words. While tracking it loops:
 
@@ -45,6 +46,9 @@ Instruments are taught by showing (src/instruments.py, `sankalpa enroll`):
 prompts (models/tray_profile.npz); a frozen DINOv2 verifier checks settled
 look-alikes by their whole shape, their tip and their length, and says
 UNVERIFIED rather than guess.
+
+An instrument asked for by name in camera mode is found by the count's
+close look, compared with the whole kit (src/closer.py, src/pointing.py).
 
 Tray counts (src/counts.py, `sankalpa count`): an assistive cross-check
 beside the mandatory manual count, never instead of it. "Lock pre-op count"

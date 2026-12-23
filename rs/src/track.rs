@@ -153,8 +153,8 @@ fn rules() -> &'static Rules {
             recount: re(&format!(
                 r"{POLITE}(?:re-?count|count\s+(?:it\s+|them\s+|the\s+tray\s+)?again|re-?do\s+(?:the\s+)?count)(?:\s+(?:the\s+)?(?:tray|instruments))?(?:\s+please|\s+now)?[\s.!]*$"
             )),
-            // "Confirm number 3", "accept box 4": the amber box is what its tag guesses.
-            fix: re(&format!(r"{POLITE}(?:confirm|accept)\s+(?:box\s+|number\s+|#\s*)(?P<n>#?\w+)(?:\s+please)?[\s.!]*$")),
+            // "Confirm number 3", "fix number 3", "accept box 4": the amber box is what its tag guesses.
+            fix: re(&format!(r"{POLITE}(?:confirm|accept|fix)\s+(?:box\s+|number\s+|#\s*)(?P<n>#?\w+)(?:\s+please)?[\s.!]*$")),
             // "Where is the Kocher?" (Whisper: "whereas the"), "locate the metz".
             locate: re(&format!(
                 r"{POLITE}(?:where(?:'s|\s+is|\s+are|as)\s+(?:the\s+|my\s+|our\s+)?(?P<w1>.+?)|locate\s+(?:the\s+)?(?P<w2>.+?))(?:\s+(?:gone|now))?[\s.!?]*$"
@@ -680,6 +680,7 @@ mod tests {
             ("recount the instruments please", Request::Count(Phase::Recount)),
             ("confirm number 3", Request::Fix(3)),
             ("accept box four", Request::Fix(4)),
+            ("fix number 3", Request::Fix(3)),
             ("where is the Kocher?", Request::Locate("Kocher".into())),
             ("where's the metz", Request::Locate("metz".into())),
             ("locate the DeBakey forceps", Request::Locate("DeBakey forceps".into())),

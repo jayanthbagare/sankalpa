@@ -16,6 +16,8 @@ npm run test:play  # plays six whole games in Chrome on the built site, about 80
 npm run build    # writes dist/, which can be served from any address
 ```
 
+Both tests run on GitHub on every push.
+
 The live page is the built `dist/`, pushed to the `gh-pages` branch.
 
 ## Change the content, not the code

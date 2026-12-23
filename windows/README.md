@@ -1,11 +1,11 @@
 # Sankalpa on Windows
 
-**Status: written on Linux, not yet run on a Windows machine.** Sankalpa is one Rust program (`rs/`, `sankalpa.exe`)
+**Status: builds and passes its unit tests on Windows, but nobody has used it there yet.** Sankalpa is one Rust program (`rs/`, `sankalpa.exe`)
 plus the Freefall client (`freefall-windows.exe`), Freefall's brain (Python) and the tracker daemon (Python:
-ultralytics and OpenCV). The Windows code of both Rust programs type-checks for Windows
-(`cargo check --target x86_64-pc-windows-msvc`), except the speech-to-text library (whisper.cpp), which only builds on
-Windows itself; the logic shared with Linux is tested there. Nothing here has been started on Windows yet: expect to
-fix small things on the first run, and please send back the output of the steps under "First run" below.
+ultralytics and OpenCV). Every push builds `sankalpa.exe`, speech to text included, and runs its unit tests on a
+Windows machine at GitHub (`.github/workflows/tests.yml`). The microphone, the windows it draws, the installer and the
+Freefall client have not been tried: expect to fix small things on the first run, and please send back the output of
+the steps under "First run" below.
 
 ## What you get
 
@@ -16,7 +16,8 @@ Say "Sankalpa", then a request:
 | A question ("what does this error mean?") | The model looks at the screen and answers in a toast. |
 | "Draw a box around …", "show me where …" | Boxes, arrows and labels drawn over the screen. |
 | "Open Notepad", "click Save", "type hello" | Drive mode: the real pointer and keyboard. Touch the mouse or keyboard, or press Esc twice, and it stops. A send, a delete or a payment asks first (Yes / No box). |
-| "Track the pen", "stop tracking" | A box that follows the thing on screen (or camera with `--source`). |
+| "Track the pen", "stop tracking" | A box that follows the thing on screen. |
+| "Track the trocar", "where is the Kocher?", "lock pre-op count" | With a camera (`tracker_source` in `config\listener.toml`, `0` for the first one) and instruments taught to it: boxes the instrument, counts the tray. See the [clinical guide](../docs/clinical-guide.md). |
 | "Start object detection", "Am I holding a pen?", "Focus on black pen" | Launches `object-detection\` in vision mode and answers webcam/holding queries aloud via Sankalpa's female TTS voice (`SANKALPA_VISION_PORT` default `47614`). |
 
 ## Install
@@ -51,8 +52,6 @@ git --version; py -3.12 --version; cargo --version; cmake --version
 | CMake, LLVM | build the speech-to-text library (whisper.cpp) inside `sankalpa.exe` |
 
 ### 2. Get the code
-
-The repository is private: ask its owner to add your GitHub account as a collaborator first, and sign in when Git asks.
 
 ```powershell
 git clone --recurse-submodules https://github.com/jayanthbagare/sankalpa C:\sankalpa
@@ -108,7 +107,7 @@ the voice, go through "First run" below once.
 | `Unable to find libclang` while building | `$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"`, then run the installer again. |
 | `link.exe not found`, `LNK1104`, or a missing Windows SDK | The Visual Studio build tools line above did not finish (rerun it), or the path is too long (clone to `C:\sankalpa`). |
 | `running scripts is disabled on this system` | Use the full command from step 3, with `-ExecutionPolicy Bypass`. |
-| `git clone` says the repository is not found | Your GitHub account has no access yet (step 2). |
+| `git clone` says the repository is not found, or the `freefall` folder is empty | Check the address in step 2; then `git submodule update --init --recursive` in `C:\sankalpa`. |
 | A run ends with an HTTP 401 or 402 error | The key is missing or out of credit: `echo $env:OPENROUTER_API_KEY` in a new terminal. |
 | It never reacts to "Sankalpa" | Check step 5 and the default input device; lower `min_rms` in `config\listener.toml` if your microphone is quiet. |
 | Anything else | Send the terminal output and `state\recent-requests.log` (and `state\tracker.log` for tracking). |
