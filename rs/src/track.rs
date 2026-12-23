@@ -155,9 +155,9 @@ fn rules() -> &'static Rules {
             )),
             // "Confirm number 3", "accept box 4": the amber box is what its tag guesses.
             fix: re(&format!(r"{POLITE}(?:confirm|accept)\s+(?:box\s+|number\s+|#\s*)(?P<n>#?\w+)(?:\s+please)?[\s.!]*$")),
-            // "Where is the Kocher?", "locate the metz".
+            // "Where is the Kocher?" (Whisper: "whereas the"), "locate the metz".
             locate: re(&format!(
-                r"{POLITE}(?:where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+|our\s+)?(?P<w1>.+?)|locate\s+(?:the\s+)?(?P<w2>.+?))(?:\s+(?:gone|now))?[\s.!?]*$"
+                r"{POLITE}(?:where(?:'s|\s+is|\s+are|as)\s+(?:the\s+|my\s+|our\s+)?(?P<w1>.+?)|locate\s+(?:the\s+)?(?P<w2>.+?))(?:\s+(?:gone|now))?[\s.!?]*$"
             )),
             // The whole request, so "show all my windows" still goes to Freefall.
             clear_focus: re(concat!(
@@ -203,8 +203,17 @@ fn rules() -> &'static Rules {
 
 const MARKS: &[char] = &[' ', '.', ',', '!', '?'];
 
+/// More words than this name nothing to look for: a sentence was misread.
+/// An enrolled instrument's name may be longer ("drill bit 2.5 mm quick coupling").
+const MOST_WORDS: usize = 4;
+
+fn is_name(name: &str, registry: &Registry) -> bool {
+    let n = name.split_whitespace().count();
+    n <= MOST_WORDS || (n <= 10 && registry.resolve(name).is_some())
+}
+
 /// The things named in a phrase: "the red pen, my phone and a book".
-fn names_in(rest: &str) -> Vec<String> {
+fn names_in(rest: &str, registry: &Registry) -> Vec<String> {
     let r = rules();
     let mut rest = r.where_mid.replace_all(rest, "").trim_matches(MARKS).to_string();
     // "…on the screen, please" can stack: peel from the end until stable.
@@ -227,7 +236,7 @@ fn names_in(rest: &str) -> Vec<String> {
         }
         let name = name.to_lowercase();
         // "... and draw a box around it" names nothing to look for.
-        if name.is_empty() || r.not_a_thing.is_match(&name) || name.split_whitespace().count() > 4 {
+        if name.is_empty() || r.not_a_thing.is_match(&name) || !is_name(&name, registry) {
             continue;
         }
         if !names.contains(&name) {
@@ -265,7 +274,13 @@ fn verb_at(s: &str) -> Option<(usize, usize)> {
 
 /// A spoken tracking request. None when `text` is not about tracking, or
 /// names nothing to track.
+#[cfg(test)]
 pub fn parse(text: &str) -> Option<Request> {
+    parse_with(text, &Registry::default())
+}
+
+/// The same, with the enrolled instruments' names known.
+pub fn parse_with(text: &str, registry: &Registry) -> Option<Request> {
     let trimmed = text.trim().trim_matches(['.', '!', '?']);
     let s = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.is_empty() {
@@ -292,7 +307,7 @@ pub fn parse(text: &str) -> Option<Request> {
     }
     if let Some(m) = r.locate.captures(&s) {
         let what = m.name("w1").or(m.name("w2")).map(|w| w.as_str().trim().trim_matches(MARKS).to_string()).unwrap_or_default();
-        if !what.is_empty() && what.split_whitespace().count() <= 4 {
+        if !what.is_empty() && is_name(&what, registry) {
             return Some(Request::Locate(what));
         }
     }
@@ -311,12 +326,12 @@ pub fn parse(text: &str) -> Option<Request> {
         return Some(Request::Stop);
     }
     let (_, rest_at) = verb_at(&s)?;
-    let mut names = names_in(&s[rest_at..]);
+    let mut names = names_in(&s[rest_at..], registry);
     if names.is_empty() {
         // "track it": what it is was said before the verb.
         if let Some(before) = r.antecedent.captures(&s[..rest_at]) {
             let clause = r.clause_end.replace(&before[1], "").to_string();
-            names = names_in(&r.trailing_and.replace(&clause, ""));
+            names = names_in(&r.trailing_and.replace(&clause, ""), registry);
         }
     }
     (!names.is_empty()).then_some(Request::Track(names))
@@ -444,7 +459,7 @@ pub fn main(args: &[String]) -> i32 {
             return if args.is_empty() { 2 } else { 0 };
         }
         Some("--parse") => {
-            println!("{:?}", parse(&args[1..].join(" ")));
+            println!("{:?}", parse_with(&args[1..].join(" "), &Registry::load()));
             return 0;
         }
         Some("--stop") => send(&json!({"cmd": "stop"}), false),
@@ -580,6 +595,21 @@ mod tests {
                 "metzenbaum_scissors": {"canonical_name": "Metzenbaum scissors", "spoken_aliases": ["metz"]},
                 "kocher_clamp": {"canonical_name": "Kocher clamp", "spoken_aliases": ["kocher"]}}}"#,
         )
+    }
+
+    #[test]
+    fn long_instrument_names_are_heard_whole() {
+        let r = Registry::parse(
+            r#"{"instruments": {"d": {"canonical_name": "Drill bit 2.5 mm, quick coupling"}, "t": {"canonical_name": "Trocar with loop handle"}}}"#,
+        );
+        let ids = |text: &str| parse_with(text, &r).map(|q| q.message_with(&r));
+        assert_eq!(ids("track the drill bit 2.5 mm quick coupling").unwrap()["instruments"], json!(["d"]));
+        assert_eq!(ids("track the drill bit 2.5 mm, quick coupling").unwrap()["instruments"], json!(["d"]));
+        assert_eq!(ids("track the 2.5mm drill bit and the trocar").unwrap()["instruments"], json!(["d", "t"]));
+        assert_eq!(ids("where is the drill bit two point five millimetres").unwrap()["instrument"], "d");
+        assert_eq!(ids("whereas the trocar with loop handle").unwrap()["instrument"], "t");
+        // As long, and no instrument: a misread sentence still names nothing.
+        assert_eq!(ids("track the thing I told you about yesterday"), None);
     }
 
     #[test]

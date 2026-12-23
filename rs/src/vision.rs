@@ -127,7 +127,7 @@ pub fn decide(text: &str, registry: &Registry, running: &Running) -> Target {
     let cleaned = text.trim().trim_matches(['.', '!', '?']).trim();
     let r = rules();
     // "Where is the save button?" is not about an instrument: Freefall's.
-    let tracked = track::parse(cleaned)
+    let tracked = track::parse_with(cleaned, registry)
         .filter(|request| !matches!(request, track::Request::Locate(name) if registry.resolve(name).is_none()));
 
     if about_tray(cleaned, registry) {

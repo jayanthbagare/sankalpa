@@ -1,19 +1,17 @@
 name: tests
 
+# Every test, on every commit pushed to any branch. A pull request from this
+# repository has its branch's run already; one from a fork gets its own.
 on:
-  pull_request:
   push:
-    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
 
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   rust-linux:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Arch, as on the workstation: Ubuntu LTS may not have gtk4-layer-shell.
@@ -32,6 +30,7 @@ jobs:
       - run: cargo test --locked --manifest-path rs/Cargo.toml
 
   rust-windows:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -47,6 +46,7 @@ jobs:
       - run: cargo test --locked --manifest-path rs/Cargo.toml
 
   tracker:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -64,6 +64,7 @@ jobs:
       - run: python tests/test_fake_trays.py
 
   object-detection:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -79,3 +80,88 @@ jobs:
       - run: pip install pytest "opencv-python>=4.8,<5" "numpy<3" ultralytics==8.4.244
       - run: python -m pytest -q
         working-directory: object-detection
+
+  # Recorded requests in five voices, heard by the real listener (Whisper).
+  voice:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: archlinux:latest
+    outputs:
+      heard: ${{ steps.heard.outputs.heard }}
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git rust clang cmake gtk4 gtk4-layer-shell ffmpeg python
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            rs/target
+          key: voice-${{ hashFiles('rs/Cargo.lock') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            models/ggml-base.bin
+          key: whisper-base
+      - run: cargo build --release --locked --manifest-path rs/Cargo.toml
+      - run: python tests/voice/run_voice.py --json heard.json
+      # What was heard in one voice, for the boxes below.
+      - id: heard
+        run: |
+          python -c "import json; print('heard=' + json.dumps([r for r in json.load(open('heard.json')) if r['voice'] == 'ksp']))" >> "$GITHUB_OUTPUT"
+
+  # Sankalpa's own count, and the boxes of what is asked for, on the fake tray
+  # videos, with the real models.
+  fake-trays:
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.fork) }}
+    needs: voice
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [counts, boxes, voice-to-boxes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+      - run: pip install torch==2.16.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install ultralytics==8.4.254 "clip @ git+https://github.com/ultralytics/CLIP.git"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            models
+            ~/.cache/torch/hub
+          key: tray-models-1
+      - if: matrix.test == 'counts'
+        run: python tests/fake_trays/run_counts.py --trays tests/fake_trays/trays --run /tmp/run
+      - if: matrix.test == 'boxes'
+        run: python tests/fake_trays/run_pointing.py --trays tests/fake_trays/trays --run /tmp/run
+      - if: matrix.test == 'voice-to-boxes'
+        env:
+          HEARD: ${{ needs.voice.outputs.heard }}
+        run: |
+          printf '%s' "$HEARD" > /tmp/heard.json
+          python tests/fake_trays/run_pointing.py --trays tests/fake_trays/trays --run /tmp/run --only 01_all_back --heard /tmp/heard.json
+
+  # The scrub nurse game: its content, and six whole games played in Chrome.
+  game:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: game
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:play

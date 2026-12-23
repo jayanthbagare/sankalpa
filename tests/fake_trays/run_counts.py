@@ -7,7 +7,8 @@ It teaches the kit from DIR/teach, then for each scenario takes the pre-op
 count on pre.mp4, locks it if Sankalpa allows that, and takes the post-op
 count on post.mp4. Everything it writes (instrument library, sessions, log)
 goes to DIR/run, never to this computer's real library in state/.
-Only the downloaded model files in models/ are shared.
+Only the downloaded model files in models/ are shared. It ends with an error
+when a scenario comes out wrong or an instrument is misnamed for certain.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ def mark(truth: list[dict], items: list[dict], least: float = 0.5) -> dict:
     overlap first): how many were found, named right, named wrong, missed,
     and how many boxes are on nothing."""
     pairs = sorted(((t.iou(tuple(a["box"]), tuple(b["box"])), i, j) for i, a in enumerate(truth) for j, b in enumerate(items)), reverse=True)
-    used_a, used_b, wrong, right = set(), set(), [], 0
+    used_a, used_b, wrong, right, sure = set(), set(), [], 0, 0
     for score, i, j in pairs:
         if score < least or i in used_a or j in used_b:
             continue
@@ -50,7 +51,8 @@ def mark(truth: list[dict], items: list[dict], least: float = 0.5) -> dict:
             right += 1
         else:
             wrong.append([truth[i]["id"], guess])
-    return {"there": len(truth), "found": len(used_a), "named_right": right, "named_wrong": wrong,
+            sure += bool(items[j].get("instrument_id"))  # named for certain, not a guess to check
+    return {"there": len(truth), "found": len(used_a), "named_right": right, "named_wrong": wrong, "sure_and_wrong": sure,
             "missed": [a["id"] for i, a in enumerate(truth) if i not in used_a], "on_nothing": len(items) - len(used_b)}
 
 
@@ -185,6 +187,7 @@ def main(argv: list[str]) -> int:
     settings.search_size = args.size or settings.search_size
     settings.confidence = args.confidence or settings.confidence
     settings.timeout_s = 3600.0
+    settings.count_verify_wait_s = 60.0  # a test machine has no graphics card: slower is not worse
     tracker = t.Tracker(settings)
     threading.Thread(target=tracker.run, name="track-loop", daemon=True).start()
     tracker.ready.wait(300)
@@ -259,11 +262,12 @@ def main(argv: list[str]) -> int:
     total: Counter = Counter()
     for r in results:
         for phase in ("pre", "post"):
-            total.update({f"{phase}_{k}": r[phase][k] for k in ("there", "found", "named_right", "on_nothing", "amber_named")})
+            total.update({f"{phase}_{k}": r[phase][k] for k in ("there", "found", "named_right", "on_nothing", "amber_named", "sure_and_wrong")})
     print(json.dumps({"size": settings.search_size, "confidence": settings.confidence, "scenarios": len(results), "right": sum(r["right"] is True for r in results), **total}))
+    good = all(r["right"] is True for r in results) and not total["pre_sure_and_wrong"] + total["post_sure_and_wrong"]
     tracker.stop()
     sys.stdout.flush()
-    os._exit(0)  # the camera and model threads never end by themselves
+    os._exit(0 if good or args.no_verifier else 1)  # the camera and model threads never end by themselves
 
 
 if __name__ == "__main__":

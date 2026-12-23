@@ -247,7 +247,7 @@ impl Listener {
         let armed = was_armed || still_armed;
         let seconds = pcm.len() as f64 / RATE as f64;
         let title = cfg.title();
-        let prompt = cfg.whisper_prompt();
+        let prompt = cfg.whisper_prompt_with(&crate::instruments::Registry::load());
         let started = Instant::now();
         let said = match speech.transcribe(pcm, &prompt, if armed { 0.75 } else { 0.6 }) {
             Ok(said) => said,
@@ -354,7 +354,8 @@ fn hear_file(cfg: &Config, path: &str) -> i32 {
             return 1;
         }
     };
-    let prompt = cfg.whisper_prompt();
+    let registry = crate::instruments::Registry::load();
+    let prompt = cfg.whisper_prompt_with(&registry);
     let tuning = Tuning {
         min_rms: cfg.min_rms,
         speech_ratio: cfg.speech_ratio,
@@ -366,22 +367,24 @@ fn hear_file(cfg: &Config, path: &str) -> i32 {
     let mut found = 0;
     // A second of quiet at the end closes the last utterance.
     let quiet = vec![0i16; RATE];
-    for frame in pcm.chunks_exact(FRAME_SAMPLES).chain(quiet.chunks_exact(FRAME_SAMPLES)) {
+    for (n, frame) in pcm.chunks_exact(FRAME_SAMPLES).chain(quiet.chunks_exact(FRAME_SAMPLES)).enumerate() {
         let Some((utterance, _)) = vad.feed(frame, false, &tuning) else { continue };
+        let end = ((n + 1) * FRAME_SAMPLES) as f64 / RATE as f64;
         found += 1;
         let started = Instant::now();
         let said = speech.transcribe(&utterance, &prompt, 0.6).unwrap_or_else(|err| format!("(error: {err})"));
         let goes = match rules.wake_command(&said) {
             None => "no wake word".to_string(),
             Some(command) if command.is_empty() => "wake word alone: armed".to_string(),
-            Some(command) => match vision::decide(&command, &crate::instruments::Registry::load(), &vision::Running::now()) {
-                vision::Target::Tracker(request) => format!("tracker {request:?}"),
+            Some(command) => match vision::decide(&command, &registry, &vision::Running::now()) {
+                // The message, with the instruments' ids: what was understood.
+                vision::Target::Tracker(request) => format!("tracker {}", request.message_with(&registry)),
                 vision::Target::Vision(request) => format!("vision {request:?}"),
                 vision::Target::Freefall => format!("{} {command:?}", rules.mode(cfg, &command)),
             },
         };
         println!(
-            "{:.1}s of audio, {}ms: {said:?} -> {goes}",
+            "{end:.1}s: {:.1}s of audio, {}ms: {said:?} -> {goes}",
             utterance.len() as f64 / RATE as f64,
             started.elapsed().as_millis()
         );

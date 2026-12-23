@@ -1416,6 +1416,70 @@ class Safety(unittest.TestCase):
         session = tr.store.load(pre["session_id"])
         self.assertTrue(all((tr.store.root / it["thumbnail"]).is_file() for it in session["pre_op"]["items"]))
 
+    def test_an_instrument_asked_for_is_boxed_and_compared_with_the_whole_kit(self):
+        """"Track the Allis": the close look's boxes for it, a doubtful one
+        amber, and a look-alike never under its name."""
+        import closer
+        import instruments as ins
+        import numpy as np
+        import pointing
+
+        tr = self.tr
+        tr.registry = ins.Registry(self.root / "instruments")
+        allis = tr.registry.add_instrument("Allis forceps")["instrument_id"]
+        clamp = tr.registry.add_instrument("Long clamp")["instrument_id"]
+        tr.profile = {allis: 1, clamp: 1}
+        tr.instruments, tr.active, tr.source = [allis], True, "tray.mp4"
+        rng = np.random.default_rng(3)
+        image = rng.integers(0, 255, (600, 1200, 3), np.uint8)
+        asked_with = []
+
+        def look_closer(picture, kit=None):
+            asked_with.append(set(kit))
+            looks = []
+            for x in (100, 400, 700):
+                mask = np.zeros((600, 1200), bool)
+                mask[150:450, x:x + 50] = True
+                looks += closer.looks_from("tool", None, 0.8, mask)
+            return looks, 0
+
+        def judge(picture, looks, kit=None, number=0):
+            asked_with.append(set(kit))
+            names = {100: ("VERIFIED", allis), 400: ("UNVERIFIED", allis), 700: ("VERIFIED", clamp)}
+            for look in looks:
+                status, i = names[look.at[0]]
+                look.scores = [(i, 0.9)]
+                look.verdict = {"status": status, "instrument_id": i if status == "VERIFIED" else None, "best_guess": i, "score": 0.9}
+
+        tr.look_closer, tr.judge = look_closer, judge
+        tr.last_frame = (image, (0.0, 0.0, 1200.0, 600.0))
+        tr.point_at([allis])
+        self.assertEqual(tr.with_asked([("Allis forceps", (700, 150, 50, 300), {"id": 3})])[0][0], "Allis forceps")  # not looked yet
+        tr.spot(image, tr.last_frame[1], tr.asked_at)
+        self.assertEqual(asked_with, [{allis, clamp}] * 2)
+        self.assertEqual(tr.spots_said, "Allis forceps: 1 in view, 1 to check")
+        boxes = tr.with_asked([("Allis forceps", (700.0, 150.0, 50.0, 300.0), {"id": 3})])
+        self.assertEqual([(b[0], b[1][0], b[2]["status"]) for b in boxes], [("Allis forceps", 100.0, "VERIFIED"), ("", 400.0, "UNVERIFIED")])
+        self.assertIn(allis, tr.last_seen.map)
+        # The picture moves: the boxes go with it. It is covered: they go away.
+        pointing.follow(tr.spots, np.roll(image, (6, -10), (0, 1)))
+        self.assertEqual([s.box[:2] for s in tr.spots], [(90.0, 156.0), (390.0, 156.0)])
+        pointing.follow(tr.spots, np.full_like(image, 90))
+        self.assertEqual([s.seen for s in tr.spots], [False, False])
+        self.assertEqual(tr.with_asked([]), [])
+        # A counted box keeps its number and name.
+        pointing.follow(tr.spots, np.roll(image, (6, -10), (0, 1)))
+        counted = tr.with_asked([("Allis forceps", (92.0, 156.0, 50.0, 300.0), {"id": 7, "role": "matched"})])
+        self.assertEqual((counted[0][2]["id"], counted[0][2].get("asked"), len(counted)), (7, True, 2))
+        # Hands: no new look. Something else asked for meanwhile: the old answer is dropped.
+        tr.point_at([clamp])
+        tr.spot(image, tr.last_frame[1], 0.0)
+        self.assertEqual((tr.spots, tr.spots_said), ([], ""))
+        tr.look_closer = lambda picture, kit=None: ([], 1)
+        tr.spot(image, tr.last_frame[1], tr.asked_at)
+        self.assertEqual(tr.spots_said, "")
+        self.assertEqual(pointing.summary([clamp], [], 2, tr.canonical), "Long clamp: not seen, and 2 here could not be identified")
+
     def test_a_silent_client_holds_up_no_one_and_junk_is_refused(self):
         import json
         import socket
