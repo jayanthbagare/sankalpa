@@ -2177,6 +2177,9 @@ class Tracker:
         phase = str(request.get("phase") or "pre")
         if phase not in ("pre", "post", "recount"):
             return {"ok": False, "error": f"phase {phase!r}: pre, post or recount"}
+        manual = request.get("manual")
+        if manual is not None and (type(manual) is not int or manual < 0):
+            return {"ok": False, "error": "the manual count is a whole number of instruments"}
         self.ready.wait(180)
         if self.model is None or self.registry is None:
             return {"ok": False, "error": self.error or "the models are still loading"}
@@ -2274,7 +2277,9 @@ class Tracker:
             self.last_seen_in(session, began)
             try:
                 capture = self.capture_media(session, phase, image, region, items)
+                capture["manual_total"] = request.get("manual")
                 if phase == "pre":
+                    capture["expected"] = self.registry.expected_counts(kit)
                     cs.record_pre(session, capture)
                 else:
                     cs.record_post(session, capture)
@@ -2402,6 +2407,8 @@ class Tracker:
         status = session["status"]
         if phase == "pre":
             line = f"PRE-OP COUNT {capture['total']}: " + ("LOCKED" if status != cs.OPEN else "awaiting confirmation")
+            d = capture.get("expected_diff") or {}
+            line += "".join(f" | {sum(d[k].values())} {word}" for k, word in (("short", "SHORT OF KIT LIST"), ("over", "OVER KIT LIST")) if d.get(k))
         else:
             d = capture["diff"]
             parts = [f"{n} MISSING" for n in [sum(d["missing"].values())] if n]
@@ -2411,6 +2418,8 @@ class Tracker:
             line = f"POST-OP SCAN {capture['attempt']}: " + (" | ".join(parts) if parts else "MATCHES PRE-OP")
             if status == cs.RECONCILED:
                 line += " | RECONCILED"
+        if cs.manual_differs(capture):
+            line += f" | MANUAL COUNT {capture['manual_total']} DISAGREES"
         line += "  (assistive: manual count rules)"
         with self.lock:
             self.count_state = {
@@ -2437,6 +2446,7 @@ class Tracker:
             "total": capture["total"],
             "unverified": capture["unverified"],
             "overlaps": capture["overlaps"],
+            "manual_total": capture.get("manual_total"),
             "blockers": blocked,
             "can_confirm": not blocked,
             "note": cs.ASSIST_NOTE,

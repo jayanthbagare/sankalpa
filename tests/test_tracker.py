@@ -836,6 +836,55 @@ class CountSessions(unittest.TestCase):
         self.assertEqual((s["status"], again["attempt"], cs.blockers(s, "post")), (cs.PRE_LOCKED, 2, []))
         self.assertEqual(len(s["post_op_attempts"]), 2)
 
+    def test_a_tool_missed_at_both_counts_is_caught_by_the_kit_list(self):
+        s = self.store.new("general_laparotomy")
+        seen = [item(1, "kocher"), item(2, "metz")]
+        cs.record_pre(s, {**capture(seen), "expected": {"kocher": 2, "metz": 1}})
+        self.assertEqual(s["pre_op"]["expected_diff"], {"short": {"kocher": 1}, "over": {}, "unset": []})
+        self.assertTrue(any("expected counts" in b for b in cs.blockers(s, "pre")))
+        with self.assertRaises(ValueError):
+            cs.confirm(s, "pre", initials="AB/CD")
+        lines = cs.summary_lines(s, "pre", NAMES)
+        self.assertIn("DIFFERS FROM THE KIT LIST", lines[0])
+        self.assertIn("  SHORT 1 \u00d7 Kocher clamp (kit list: 2)", lines)
+        # Recounted with the tool in view, it can be locked.
+        cs.record_pre(s, {**capture([*seen, item(3, "kocher")]), "expected": {"kocher": 2, "metz": 1}})
+        self.assertEqual(cs.blockers(s, "pre"), [])
+
+    def test_a_kit_difference_passes_only_with_a_note_that_is_kept(self):
+        s = self.store.new("general_laparotomy")
+        cs.record_pre(s, {**capture([item(1, "kocher")]), "expected": {"kocher": 2}})
+        self.assertTrue(cs.blockers(s, "pre", note="  "))
+        sign = cs.confirm(s, "pre", initials="AB/CD", note="one Kocher out for repair")
+        self.assertEqual((s["status"], sign["note"]), (cs.PRE_LOCKED, "one Kocher out for repair"))
+        cs.check_signed(s)
+
+    def test_more_than_the_kit_list_and_no_number_set(self):
+        d = cs.diff_expected({"kocher": 1, "metz": None, "adson": 0}, {"kocher": 2, "metz": 5, "stray": 1})
+        self.assertEqual(d, {"short": {}, "over": {"kocher": 1, "stray": 1}, "unset": ["metz"]})
+
+    def test_naming_an_amber_item_checks_the_kit_list_again(self):
+        s = self.store.new("general_laparotomy")
+        cs.record_pre(s, {**capture([item(1, "kocher"), item(2, "kocher", status="UNVERIFIED")]), "expected": {"kocher": 2}})
+        self.assertEqual(s["pre_op"]["expected_diff"]["short"], {"kocher": 1})
+        cs.apply_correction(s, "pre", 2, "kocher", "Kocher clamp")
+        self.assertEqual((s["pre_op"]["expected_diff"]["short"], cs.blockers(s, "pre")), ({}, []))
+
+    def test_the_manual_count_blocks_and_outlives_a_recount(self):
+        s = self.store.new("general_laparotomy")
+        cs.record_pre(s, {**capture([item(1, "kocher")]), "manual_total": 2})
+        self.assertTrue(any("manual count is 2" in b for b in cs.blockers(s, "pre")))
+        cs.record_pre(s, capture([item(1, "kocher")]))  # "recount", with no number
+        self.assertTrue(any("manual count is 2" in b for b in cs.blockers(s, "pre")))
+        cs.record_pre(s, {**capture([item(1, "kocher")]), "manual_total": 1})
+        self.assertEqual(cs.blockers(s, "pre"), [])
+        cs.confirm(s, "pre", initials="AB")
+        # The scans match each other; the manual count still rules.
+        cs.record_post(s, {**capture([item(5, "kocher")]), "manual_total": 0})
+        self.assertTrue(s["post_op_attempts"][-1]["diff"]["balanced"])
+        cs.record_post(s, capture([item(5, "kocher")]))
+        self.assertTrue(any("manual count is 0" in b for b in cs.blockers(s, "post")))
+
     def test_a_noted_discrepancy_can_be_reconciled(self):
         s = self.locked()
         cs.record_post(s, capture([item(7, "kocher"), item(8, "metz")]))
@@ -894,7 +943,9 @@ class CountSessions(unittest.TestCase):
         import json
 
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        s = self.locked()
+        s = self.store.new("general_laparotomy")
+        cs.record_pre(s, {**capture([item(1, "kocher")]), "expected": {"kocher": 1}})
+        cs.confirm(s, "pre", initials="AB")
         cs.record_post(s, capture([item(7, "kocher")]))
         seen = cs.LastSeen()
         seen.update("kocher", 1.0, (0, 0, 5, 5), FRAME)
@@ -1155,7 +1206,7 @@ class Safety(unittest.TestCase):
 
         tr = self.tr
         tr.registry = ins.Registry(self.root / "instruments")
-        kocher = tr.registry.add_instrument("Kocher clamp")["instrument_id"]
+        kocher = tr.registry.add_instrument("Kocher clamp", default_tray_count=11)["instrument_id"]
         tr.registry.append_prototype(kocher, np.ones(4), np.ones(4))
         tr.verifier = t.Verifier(tr.registry, tr.settings, embedder=Checker())
         tr.model, tr.active, tr.instruments = object(), True, [kocher]
@@ -1182,6 +1233,13 @@ class Safety(unittest.TestCase):
         rule, t.signoff_rule = t.signoff_rule, lambda: "dual"
         try:
             time.sleep(1.8)
+            self.assertFalse(tr.count_phase({"phase": "pre", "manual": "ten"})["ok"])
+            short = tr.count_phase({"phase": "pre", "manual": 10})
+            self.assertEqual((short["total"], len(short["blockers"])), (10, 1))  # the kit list says 11
+            self.assertIn("expected counts", short["blockers"][0])
+            refused = tr.count_confirm({"session": short["session_id"], "initials": "AB/CD", "phase": "pre", "seen": short["seen"]})
+            self.assertFalse(refused["ok"])
+            tr.registry.add_instrument("Kocher clamp", default_tray_count=10)  # the list is corrected
             pre = tr.count_phase({"phase": "pre"})
             self.assertEqual((pre.get("error"), pre.get("total"), pre.get("blockers")), (None, 10, []))
             sign = {"session": pre["session_id"], "initials": "AB/CD"}

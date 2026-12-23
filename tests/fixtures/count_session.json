@@ -95,6 +95,18 @@
         "thumbnail": "20261221-093000-general_laparotomy/pre-093004-03-kocher_clamp.jpg"
       }
     ],
+    "expected": {
+      "kocher_clamp": 3,
+      "metzenbaum_scissors": 1
+    },
+    "expected_diff": {
+      "short": {
+        "kocher_clamp": 1
+      },
+      "over": {},
+      "unset": []
+    },
+    "manual_total": 3,
     "confirmed_at": "2026-12-21T15:00:30+0530",
     "counts": {
       "kocher_clamp": 2,
@@ -197,6 +209,7 @@
       ],
       "attempt": 1,
       "resolution_notes": [],
+      "manual_total": null,
       "confirmed_at": null,
       "counts": {
         "kocher_clamp": 1,
@@ -229,7 +242,7 @@
       "initials": "AB/CD",
       "attempt": null,
       "override_overlap": false,
-      "note": null,
+      "note": "one Kocher out for repair",
       "statement": "confirmed by staff alongside the manual count",
       "capture_sha256": "45d859a4dc5ed9cc94d223985bc83e15cf08fb9ba75e66f36fb07872d29d1fcd"
     }

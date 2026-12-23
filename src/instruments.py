@@ -237,6 +237,15 @@ class Registry:
         ids = self.data["kits"].get(kit, {}).get("instruments", [])
         return [i for i in ids if i in self.data["instruments"]]
 
+    def expected_counts(self, kit: str | None = None) -> dict[str, int | None]:
+        """How many of each instrument the kit should hold; None where the
+        (hand-edited) index gives no usable number."""
+        out = {}
+        for i in self.kit_instruments(kit):
+            n = self.data["instruments"][i].get("default_tray_count")
+            out[i] = n if type(n) is int and n >= 0 else None
+        return out
+
     def resolve(self, said: str) -> str | None:
         """An instrument id from its id, name or a spoken alias (exact after
         normalising; the fuzzy, phonetic match is done in rs/, which sends ids)."""

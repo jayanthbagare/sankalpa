@@ -331,6 +331,13 @@ requires. Sankalpa never locks or reconciles a count by itself: a person confirm
    - An **amber** box is UNVERIFIED. Tap it in the camera window to accept the name it shows, or say
      **"Sankalpa, fix number 3"** (or "correct number 3 to Metzenbaum"). The count updates at once, without
      counting the tray again.
+   - **"DIFFERS FROM THE KIT LIST"** (`SHORT` or `OVER`): the scan does not hold what the kit list expects. This matters:
+     a tool the camera misses at both counts would otherwise "match" itself. Check the tray and recount. If the kit list
+     is wrong, have the system owner correct it (Part 5). If the tray really differs, confirm at the workstation with a
+     reason: `sankalpa count --phase pre --note "one Kocher out for repair"`. The note is kept with the sign-off.
+   - Optional: give your own count first, at the workstation: `sankalpa count --phase pre --manual 24` (also with
+     `--phase post` and `--recount`). A different number blocks the confirmation. It is kept for later recounts until you
+     give a new one.
 3. When there is nothing red or amber left, a **CONFIRM PRE-OP COUNT** window opens on the workstation, with the count.
    Compare it with your manual count. If they agree, type the initials (two people's, e.g. `AB/CD`, when your
    facility uses dual sign-off) and press **Confirm**. Only now is the session **PRE_LOCKED**.

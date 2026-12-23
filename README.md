@@ -51,7 +51,7 @@ cargo build --release --manifest-path rs/Cargo.toml
 | `sankalpa session`, `task TEXT`, `ask` | A typed prompt in the terminal; one typed request; the Omarchy menu's input box |
 | `sankalpa track [--source SRC] [--kit KIT] NAME… \| --stop \| --clear-focus \| --snapshot \| --correct N NAME \| --reload \| --status \| --warm \| --quit` | The tracker (starts the daemon when needed). NAME is anything to look for, or an enrolled instrument by name or alias; `instruments` is the whole active kit. SRC: a camera, stream or video file |
 | `sankalpa enroll --name NAME [--alias A,B] [--expected N] [--kit KIT] [--length-mm MM] [--shots 3-5] [--source SRC]` | Teach an instrument from the camera (follows the steps until it is saved and under test). `--list`, `--use-kit KIT`, `--reload`, `--status`, `--cancel` |
-| `sankalpa count --phase pre\|post \| --recount [--kit KIT] [--initials AB/CD] [--note TEXT]` | Pre-op / post-op tray count sessions in `state/counts/`: a stabilised snapshot (hands out), Tier-B check of every item, overlap warning, pre/post diff with ghost thumbnails of what is missing. Never final until a person confirms it in the `confirm` dialog. `--fix N`, `--show [ID]`, `--list`. An assistive cross-check beside the mandatory manual count |
+| `sankalpa count --phase pre\|post \| --recount [--kit KIT] [--manual N] [--initials AB/CD] [--note TEXT]` | Pre-op / post-op tray count sessions in `state/counts/`: a stabilised snapshot (hands out), Tier-B check of every item, overlap warning, pre/post diff with ghost thumbnails of what is missing. Never final until a person confirms it in the `confirm` dialog. `--fix N`, `--show [ID]`, `--list`. An assistive cross-check beside the mandatory manual count |
 | `sankalpa vision TEXT… \| --status \| --start \| --stop \| --clear-focus \| --parse TEXT` | Control or query the integrated `object-detection/` webcam/holding bridge over TCP (`127.0.0.1:47614`) |
 | `sankalpa route "…"` | Where a spoken request would go (tracker, `vision`, `drive`, `guide`, …) |
 | `sankalpa history [--json]` | The last five requests |
@@ -205,7 +205,9 @@ it. A post-op scan colours boxes matched (green), extra (magenta), unverified (a
 MISSING vs PRE-OP panel with each missing tool's own pre-op thumbnail. Saying a missing tool's name answers "<Name>: not
 currently visible — last seen in <zone> at HH:MM:SS". Nothing is locked or reconciled by Sankalpa: `sankalpa count`
 asks a person with `sankalpa confirm` (initials per `count_signoff`: `optional`, `single` or `dual`), and a discrepancy
-needs a resolution note to be confirmed. Tapping an amber box in the camera window (or "fix number 3") accepts its best
+needs a resolution note to be confirmed. The pre-op count is also compared with the kit's expected counts
+(`default_tray_count`), so a tool the camera misses at both counts does not pass as a match, and with the staff's own
+number when given (`--manual N`): a difference blocks the lock until a recount or a `--note`. Tapping an amber box in the camera window (or "fix number 3") accepts its best
 guess, teaches the verifier, and re-evaluates the diff without counting again. It is an assistive count verification
 aid beside the mandatory manual count, never instead of it; see `docs/clinical-guide.md` (6.5).
 
