@@ -29,7 +29,7 @@ All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and 
 | `docs/clinical-guide.md` | — | The guide for clinical teams: setup, enrollment, counting, corrections, voice commands, troubleshooting |
 | `object-detection/` | — | Integrated webcam/video object-detection & hand-holding vision app (`main.py`, `src/vision_bridge.py` TCP server on `127.0.0.1:47614`); launched automatically or standalone |
 | `freefall/` | — | Git submodule: the Sankalpa fork of Freefall (client and brain) |
-| `tests/` | — | `test_tracker.py` (the daemon's unit tests), `fake_trays/` (fake pre-op and post-op tray videos and a marked run of the count on them, [how to](tests/fake_trays/README.md)), `01-pointer-move.sh` (manual pointer test); the Rust tests are `cargo test` in `rs/` |
+| `tests/` | — | `test_tracker.py` (the daemon's unit tests), `fake_trays/` (fake pre-op and post-op tray videos and a marked run of the count on them, [how to](tests/fake_trays/README.md)), `voice/` (spoken requests, [how to](tests/voice/README.md)), `01-pointer-move.sh` (manual pointer test); the Rust tests are `cargo test` in `rs/` |
 | `state/` | `~/.local/state/freefall` | Rolling last-5 request logs (`recent-requests.log` and `recent-requests.json`) |
 | `.venv-track/`, `models/` | — | The tracker's virtualenv (`torch`, `ultralytics`), its downloaded models and the speech model (`ggml-base.bin`); not in git |
 
@@ -192,6 +192,16 @@ bin/sankalpa track --warm    # the first run downloads the models (about 600 MB)
 
 Manual input tests, without a model: `tests/01-pointer-move.sh` (logs in `state/tests/`), and
 `freefall/clients/target/release/freefall-linux input-test --help`.
+
+Every push to any branch runs all of it on GitHub (`.github/workflows/tests.yml`): the unit tests on Linux and Windows,
+`object-detection/`'s own, the [voice test](tests/voice/README.md), the counts and boxes on the
+[fake tray videos](tests/fake_trays/README.md) with the real models, and whole games of the scrub nurse practice.
+
+**An instrument by name.** "Sankalpa, track the trocar" or "where is the Allis?" in a camera picture boxes it in blue: the
+same close look a count takes, compared with the whole kit so that a look-alike never passes for it, every
+`tracker_point_every_s` (`src/pointing.py`); in between the box follows the picture. Amber means it may be the one: look.
+"Not seen" does not mean it is not there. A name can be said short ("saw blade", "curved retractor"); one that fits
+two instruments ("drill bit") is taken for neither. The enrolled names are given to Whisper to expect.
 
 **Tray counts, pre-op and post-op.** "Sankalpa, lock pre-op count", "verify post-op count" and "recount" (or
 `sankalpa count --phase pre|post|--recount`) take a stabilised snapshot of the active kit: refused while a hand is in

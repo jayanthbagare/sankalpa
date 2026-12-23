@@ -1619,7 +1619,7 @@ class Tracker:
             self.generation += 1
             self.active = True
             self.started = self.last_use = time.monotonic()
-            self.point_at(instruments if singled and self.camera and self.flow is None else [])
+            self.point_at(instruments if singled and self.camera and not self.teaching else [])
         where = f"camera {safe_source(self.source)!r}, local only" if self.camera else "the screen"
         log(f"tracking {names + [instrument_label(i) for i in instruments]} in {where} (bound in {(time.perf_counter() - t0) * 1000:.0f} ms)")
         if self.flow is not None and self.flow.phase == "test":
@@ -1707,7 +1707,7 @@ class Tracker:
             flow.message = f"TEST: put the {record['canonical_name']} among other tools and say \"Sankalpa, track {record['canonical_name']}\""
             log(f"enrolled {instrument_id!r}: {len(flow.views)} views; testing among {kit}")
             toast(f"{record['canonical_name']} enrolled", flow.message)
-            self.track([], None, kit or [instrument_id])
+            self.track([], None, kit or [instrument_id], resolve=False)
         except Exception as exc:
             flow.phase = "failed"
             flow.message = f"Enrolment failed: {type(exc).__name__}: {exc}"
@@ -1916,6 +1916,11 @@ class Tracker:
         kit = [i for i in self.registry.kit_instruments() if i in self.profile] if self.registry else []
         return list(dict.fromkeys([*self.instruments, *self.asked, *kit]))
 
+    @property
+    def teaching(self) -> bool:
+        """An instrument is being shown (its trial afterwards is a request like any other)."""
+        return self.flow is not None and self.flow.phase != "test"
+
     def point_at(self, instruments: list[str]) -> None:
         with self.lock:
             self.asked, self.asked_at = list(instruments), time.monotonic()
@@ -1930,7 +1935,7 @@ class Tracker:
         if not self.asked:
             return
         pointing.follow(self.spots, image)
-        busy = self.spotting or self.flow is not None or self.count_lock.locked()
+        busy = self.spotting or self.teaching or self.count_lock.locked()
         if busy or time.monotonic() - self.spotted_at < (self.settings.point_every_s if self.spots_said else 0.3):
             return
         self.spotting = True
@@ -2783,7 +2788,7 @@ class Tracker:
     def callout(self, instrument_ids: list[str]) -> dict:
         """A nurse calls an instrument by name: in view now, boxed in the
         picture, or where and when it was last seen."""
-        if self.active and self.camera and self.flow is None and all(i in self.profile for i in instrument_ids):
+        if self.active and self.camera and not self.teaching and all(i in self.profile for i in instrument_ids):
             self.point_at(instrument_ids)
             asked_at, until = self.asked_at, time.monotonic() + self.settings.count_verify_wait_s
             while not self.spots_said and asked_at == self.asked_at and time.monotonic() < until:

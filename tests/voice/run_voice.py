@@ -19,7 +19,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,7 +29,11 @@ LINE = re.compile(r'^([\d.]+)s: ([\d.]+)s of audio, \d+ms: (".*") -> (.*)$')
 def home(folder: Path, kit: dict) -> None:
     """A project folder with this kit's instruments and nothing else."""
     (folder / "config").mkdir()
-    (folder / "config" / "listener.toml").write_text((ROOT / "config" / "listener.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    config = (ROOT / "config" / "listener.toml").read_text(encoding="utf-8")
+    # Whisper's threads wait for each other in a loop: with one for each core,
+    # anything else that runs makes it ten times slower. What it hears is the same.
+    config = re.sub(r"(?m)^cpu_threads = .*$", f"cpu_threads = {max(1, (os.cpu_count() or 2) // 2)}", config)
+    (folder / "config" / "listener.toml").write_text(config, encoding="utf-8")
     (ROOT / "models").mkdir(exist_ok=True)
     (folder / "models").symlink_to(ROOT / "models")
     (folder / "state" / "instruments").mkdir(parents=True)
@@ -85,18 +88,18 @@ def main() -> int:
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         home(Path(tmp), KIT)
-        with ThreadPoolExecutor(1) as pool:
-            for name, said in zip(names, pool.map(lambda n: heard(args.binary.resolve(), Path(tmp), n), names)):
-                for k, request in enumerate(requests):
-                    start = times[name][k]
-                    end = times[name][k + 1] if k + 1 < len(requests) else float("inf")
-                    parts = [(w, g) for at, w, g in said if start - 0.6 <= at < end - 0.6]
-                    # Cut in two by a pause: any part taken for another instrument counts.
-                    marks = [mark(request, g) for _, g in parts]
-                    result = "wrong" if "wrong" in marks else "right" if marks and marks[-1] == "right" else "missed"
-                    results.append({"voice": name, "said": request["say"], "result": result, "heard": parts})
-                    if result != "right":
-                        print(f"{result.upper():7}{name}: {request['say']!r} heard as {parts}")
+        for name in names:
+            said = heard(args.binary.resolve(), Path(tmp), name)
+            for k, request in enumerate(requests):
+                start = times[name][k]
+                end = times[name][k + 1] if k + 1 < len(requests) else float("inf")
+                parts = [(w, g) for at, w, g in said if start - 0.6 <= at < end - 0.6]
+                # Cut in two by a pause: any part taken for another instrument counts.
+                marks = [mark(request, g) for _, g in parts]
+                result = "wrong" if "wrong" in marks else "right" if marks and marks[-1] == "right" else "missed"
+                results.append({"voice": name, "said": request["say"], "result": result, "heard": parts})
+                if result != "right":
+                    print(f"{result.upper():7}{name}: {request['say']!r} heard as {parts}")
     for name in names:
         mine = [r["result"] for r in results if r["voice"] == name]
         print(f"{name}: {mine.count('right')} of {len(mine)} understood, {mine.count('wrong')} taken for another instrument")

@@ -393,12 +393,12 @@ mishearings of eponyms (Metzenbaum, DeBakey, Kocher, Mixter) are still understoo
 | Say | What happens |
 | :--- | :--- |
 | "Sankalpa, track the instruments" | Recognise and count every instrument of the active kit |
-| "Sankalpa, track the Metzenbaum" | Find only that instrument (also "track the metz and the Kocher") |
+| "Sankalpa, track the Metzenbaum" | Box that instrument in the camera picture, after a few seconds (also "track the metz and the Kocher"). Blue: recognised. Amber: it may be the one, check by eye |
 | "Sankalpa, count the tray" / "tray count" / "take a snapshot" | Check every instrument now and report the count against the expected numbers |
 | "Sankalpa, lock pre-op count" | Take the opening count of the tray, then ask the workstation to confirm it (6.5) |
 | "Sankalpa, verify post-op count" | Take a closing scan and compare it with the opening count (6.5) |
 | "Sankalpa, recount" | Take the last count again (after separating instruments or finding one) |
-| "Sankalpa, where is the Kocher?" | During a count: where an instrument was last seen, if it is not in view now |
+| "Sankalpa, where is the Kocher?" | Box it if it is in view, or say where it was last seen. "Not seen" does not mean it is not there: look |
 | "Sankalpa, fix number 3" | Accept the name shown on amber box #3 (same as tapping it) |
 | "Sankalpa, correct number 3 to Metzenbaum" | Box #3 is a Metzenbaum; learn from it |
 | "Sankalpa, enroll new instrument called DeBakey forceps" | Start teaching a new instrument (Part 4) |
