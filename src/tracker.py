@@ -694,12 +694,21 @@ class CameraFeed:
         self.lock = threading.Lock()
         self.running = True
         self.got = threading.Event()
-        threading.Thread(target=self._read, name="camera", daemon=True).start()
+        self.reader = threading.Thread(target=self._read, name="camera", daemon=True)
+        self.reader.start()
         if not self.got.wait(10):
             self.close()
             raise RuntimeError(f"no frame from {safe_source(source)!r}")
 
     def _read(self) -> None:
+        """The reader's thread. Only it ever touches the capture: OpenCV hangs
+        or crashes when one is released while another thread reads from it."""
+        try:
+            self._read_frames()
+        finally:
+            self.cap.release()
+
+    def _read_frames(self) -> None:
         import cv2
 
         retried = time.monotonic()
@@ -730,8 +739,6 @@ class CameraFeed:
             self.cap = open_capture(self.source)
         except Exception:
             pass  # not back yet: read() goes on failing, and it is tried again
-        if not self.running:
-            self.cap.release()  # closed meanwhile: do not leave the camera on
 
     def stale(self) -> bool:
         with self.lock:
@@ -754,11 +761,11 @@ class CameraFeed:
         return frame[max(0, y) : y + h, max(0, x) : x + w]
 
     def close(self) -> None:
+        """Ask the reader to stop and let go of the camera, and wait a moment
+        so that the same camera can be opened again. A reader stuck in a dead
+        stream lets go by itself when its read returns."""
         self.running = False
-        try:
-            self.cap.release()
-        except Exception:
-            pass
+        self.reader.join(2.0)
 
 
 AMBER = (0, 191, 255)  # BGR

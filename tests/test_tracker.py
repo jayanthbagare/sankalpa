@@ -1194,6 +1194,34 @@ class Safety(unittest.TestCase):
         self.assertIn("camera", agg.error)
         self.assertFalse(self.tr.count_snapshot()["ok"])
 
+    def test_a_camera_is_not_released_while_it_is_read(self):
+        """OpenCV hangs or crashes on it, and the tracker with it."""
+        import time
+
+        class Slow(Cap):
+            reading = clash = released = False
+
+            def read(self):
+                self.reading = True
+                time.sleep(0.1)
+                self.reading = False
+                return super().read()
+
+            def release(self):
+                self.clash = self.clash or self.reading
+                self.released = True
+
+        cap = Slow(10**6)
+        real, t.open_capture = t.open_capture, lambda source: cap
+        try:
+            feed = t.CameraFeed("/dev/video9")
+            time.sleep(0.05)  # in the middle of the next read
+            feed.close()
+        finally:
+            t.open_capture = real
+        self.assertTrue(cap.released)  # and free to be opened again
+        self.assertFalse(cap.clash)
+
     def test_the_screen_never_stands_in_for_a_camera(self):
         grabbed = []
         real, t.grab_screen = t.grab_screen, grabbed.append
