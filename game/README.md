@@ -4,7 +4,7 @@ A 3D practice game for scrub nurses, played in the browser. First surgery: total
 It is separate from the rest of Sankalpa: nothing here is imported by, or imports, the tracker.
 
 > **Draft.** The script, calls, counts, lengths and emergency responses were written without Dr Kushal's SOP and are
-> not approved. The instruments are stand-ins. Do not train nurses on it until `approved_by` is filled in.
+> not approved. Most instruments are still stand-ins. Do not train nurses on it until `approved_by` is filled in.
 
 ## Run
 
@@ -29,6 +29,9 @@ The live page is the built `dist/`, pushed to the `gh-pages` branch.
 - A step with `"audio": "audio/knife.mp3"` plays that recording instead of the browser's voice. Put files in `public/audio/`.
 - An instrument with `"model_file": "models/kocher_clamp.glb"` uses that model instead of the stand-in. Put files in
   `public/models/`. Export from Blender in metres, lying flat, handle toward +Z, tip toward -Z (glTF axes, Y up).
+- Models made from photos: `tools/trace_outline.py` traces the outline from a top-down photo, and `tools/build_models.py`
+  builds the instruments in Blender from `tools/outlines.json` and writes the `.glb` files. Their lengths are estimates
+  (`length_source` in the catalogue) until someone measures the instruments.
 
 This repository is public: do not commit hospital SOPs, patient details or photos without permission.
 

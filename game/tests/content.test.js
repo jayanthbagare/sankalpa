@@ -29,3 +29,6 @@ test('scoring', () => {
   assert.equal(handoverPoints({}), 100); assert.equal(handoverPoints({ wrong: 1, turned: false }), 40); assert.equal(handoverPoints({ wrong: 4 }), 0);
   const s = new Score(); for (const k in s.parts) s.add(k, 100); assert.ok(s.result().passed); s.fail('x'); assert.equal(s.result().total, 100); assert.ok(!s.result().passed);
 });
+test('every model file named in the catalogue exists', () => {
+  for (const i of Object.values(instruments)) if (i.model_file) assert.ok(fs.existsSync(new URL(`../public/${i.model_file}`, import.meta.url)), i.model_file);
+});

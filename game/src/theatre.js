@@ -20,7 +20,7 @@ export function environment(renderer) { // softboxes that the steel reflects
   const s = new THREE.Scene(); s.background = new THREE.Color(0x3d4a4e);
   const panel = (w, h, x, y, z, i, c = 0xffffff) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(i), side: THREE.DoubleSide })); p.position.set(x, y, z); p.lookAt(0, 0, 0); s.add(p); };
   for (const [x, z, w] of [[-1.6, -2.2, 1.1], [.3, -3, 1.3], [1.9, -1.2, .9], [-.6, .4, .7], [-3, .2, .8]]) panel(w, w, x, 4.4, z, 5.5, 0xfff4e4); panel(9, 9, 0, 6, 0, .75, 0xc9dadb); panel(1.2, 5, -5, 2, 1, 5, 0xdcecff); panel(1, 5, 5, 2.4, 0, 4); panel(5, 1, 0, 2, 6, 1.6, 0xcfe3e6); panel(6, 2, 0, 2.5, -6, 1.6, 0xa9c9cc);
-  panel(12, 12, 0, -4, 0, .12, 0x2c6a78);
+  panel(12, 12, 0, -4, 0, .7, 0x8fa3a5); // the lit drape, seen in faces that point down or sideways
   const p = new THREE.PMREMGenerator(renderer), t = p.fromScene(s, .025).texture; p.dispose(); return t;
 }
 

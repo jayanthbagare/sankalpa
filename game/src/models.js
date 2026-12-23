@@ -25,6 +25,11 @@ const brushed = canvasTexture(128, (g, s) => {
     g.fillRect(Math.random() * s, Math.random() * s, 1, 6 + Math.random() * 30);
   }
 }, 3);
+const diamonds = canvasTexture(64, (g, s) => { // knurled grip
+  g.fillStyle = '#444'; g.fillRect(0, 0, s, s); g.fillStyle = '#fff';
+  g.beginPath(); g.moveTo(s / 2, 4); g.lineTo(s - 4, s / 2); g.lineTo(s / 2, s - 4); g.lineTo(4, s / 2); g.fill();
+});
+diamonds.repeat.set(36, 130);
 export const weave = canvasTexture(64, (g, s) => {
   for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
     const v = 128 + ((x + y) % 4 < 2 ? 22 : -22) + (Math.random() - .5) * 40 | 0;
@@ -39,6 +44,7 @@ export const MAT = {
   mirror: std({ color: 0xe2e5e8, metalness: 1, roughness: .07 }),
   titanium: std({ color: 0x8f8d8c, metalness: 1, roughness: .5 }),
   gold: std({ color: 0xd9a93f, metalness: 1, roughness: .25 }),
+  knurl: std({ color: 0xa9a8a4, metalness: 1, roughness: .45, bumpMap: diamonds, bumpScale: 2 }),
   dark: std({ color: 0x1b1f22, metalness: .3, roughness: .7 }),
   slot: std({ color: 0x07090a, metalness: 0, roughness: 1 }),
   phenolic: std({ color: 0x2d2320, metalness: 0, roughness: .45 }),
@@ -230,10 +236,16 @@ function fromCode(item) {
   for (const [m, gs] of byMat) root.add(new THREE.Mesh(mergeGeometries(gs), m));
   return root;
 }
+// Photographs and .glb files agree on shape only: materials with a name from MAT use the game's own, so all steel matches.
+async function fromFile(url) {
+  const root = (await gltf.loadAsync(url)).scene;
+  root.traverse(o => { if (o.isMesh) o.material = MAT[o.material.name.split('.')[0]] ?? o.material; });
+  return root;
+}
 export async function loadInstruments(catalogue) {
   await Promise.all(Object.values(catalogue.instruments).map(async (item) => {
     let root;
-    if (item.model_file) try { root = (await gltf.loadAsync(item.model_file)).scene; } catch (e) { console.warn(`${item.model_file} did not load, using the stand-in`, e); }
+    if (item.model_file) try { root = await fromFile(item.model_file); } catch (e) { console.warn(`${item.model_file} did not load, using the stand-in`, e); }
     templates.set(item.instrument_id, finish(root ?? fromCode(item)));
   }));
 }
