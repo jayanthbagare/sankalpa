@@ -61,6 +61,7 @@ jobs:
       # Without these two the picture tests are skipped, not failed.
       - run: python -c "import cv2, numpy"
       - run: python tests/test_tracker.py
+      - run: python tests/test_fake_trays.py
 
   object-detection:
     runs-on: ubuntu-latest
