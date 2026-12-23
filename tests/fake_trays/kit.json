@@ -1,0 +1,39 @@
+{
+  "kit": "fake_shoulder_tray",
+  "note": "Names are read off the metal or guessed from the picture, and need checking by someone who knows the set. length_from says where a length comes from; 'guess' is only good enough for a picture. tip: where the working end points in the photo.",
+  "instruments": [
+    {"id": "saw_blade", "name": "Stryker saw blade 6113-127-90", "length_mm": 122, "length_from": "ruler printed on the blade", "tip": "up", "count": 1,
+     "views": [{"photo": "19-0476.jpg"}, {"photo": "19-0487.jpg"}]},
+    {"id": "drill_2_5", "name": "Drill bit 2.5 mm, quick coupling", "length_mm": 225, "length_from": "engraved 2.5mm x 225mm", "tip": "up", "count": 1,
+     "views": [{"photo": "2.5 mm-0613.jpg"}]},
+    {"id": "drill_plain", "name": "Drill bit, plain shank", "length_mm": 180, "length_from": "guess", "tip": "up", "count": 1,
+     "views": [{"photo": "26-0640.jpg"}]},
+    {"id": "allis", "name": "Allis tissue forceps", "length_mm": 155, "length_from": "guess, from the engraved 1030-15", "tip": "left", "count": 2,
+     "views": [{"photo": "33-0120.jpg"}, {"photo": "33-0129.jpg", "tip": "up"}]},
+    {"id": "long_clamp", "name": "Long clamp", "length_mm": 200, "length_from": "guess", "tip": "right", "count": 1,
+     "views": [{"photo": "31-0096.jpg"}]},
+    {"id": "trocar", "name": "Trocar with loop handle", "length_mm": 170, "length_from": "guess", "tip": "up", "count": 1,
+     "views": [{"photo": "16-0449.jpg"}]},
+    {"id": "double_retractor", "name": "Double-ended retractor", "length_mm": 160, "length_from": "guess", "tip": "up", "count": 1,
+     "views": [{"photo": "3-0206.jpg"}]},
+    {"id": "curved_retractor", "name": "Curved blade retractor", "length_mm": 220, "length_from": "guess", "tip": "left", "count": 1,
+     "views": [{"photo": "8-0296.jpg"}]},
+    {"id": "sonnabend", "name": "Sonnabend retractor", "length_mm": 230, "length_from": "guess", "tip": "up", "count": 1,
+     "views": [{"photo": "the sonnabend retactor-0576.jpg"}]},
+    {"id": "glenoid_forked", "name": "Thin glenoid retractor, forked", "length_mm": 235, "length_from": "guess", "tip": "down", "count": 1,
+     "views": [{"photo": "thin glenoid retactor -0389.jpg"}]},
+    {"id": "round_retractor", "name": "Round-tipped flat retractor", "length_mm": 235, "length_from": "guess", "tip": "up", "count": 1,
+     "views": [{"photo": "60052.jpg"}]},
+    {"id": "retractor_blade", "name": "Self-retaining retractor blade", "length_mm": 75, "length_from": "guess", "tip": "up", "count": 2,
+     "views": [{"photo": "Shoulder -0658.jpg", "piece": 0}, {"photo": "Shoulder -0658.jpg", "piece": 1}]}
+  ],
+  "scenarios": [
+    {"id": "01_all_back", "about": "Everything comes back, bloodied.", "soil": 0.5},
+    {"id": "02_one_missing", "about": "The plain drill bit does not come back.", "soil": 0.5, "remove": ["drill_plain"]},
+    {"id": "03_one_of_two_missing", "about": "One of the two Allis forceps does not come back.", "soil": 0.6, "remove": ["allis"], "swabs": 1},
+    {"id": "04_one_extra", "about": "A second trocar turns up that was not on the pre-op tray.", "soil": 0.5, "add": ["trocar"]},
+    {"id": "05_same_total_wrong_tool", "about": "The 2.5 mm drill is gone and a second plain drill is there: the total is the same.", "soil": 0.5, "remove": ["drill_2_5"], "add": ["drill_plain"]},
+    {"id": "06_pile", "about": "Everything comes back, but the long clamp lies across the Sonnabend retractor (and whatever is beside it).", "soil": 0.5, "pile": [["long_clamp", "sonnabend"]]},
+    {"id": "07_heavy_soiling", "about": "Everything comes back, heavily bloodied, with used swabs on the tray.", "soil": 1.0, "swabs": 2}
+  ]
+}

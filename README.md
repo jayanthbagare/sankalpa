@@ -29,7 +29,7 @@ All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and 
 | `docs/clinical-guide.md` | — | The guide for clinical teams: setup, enrollment, counting, corrections, voice commands, troubleshooting |
 | `object-detection/` | — | Integrated webcam/video object-detection & hand-holding vision app (`main.py`, `src/vision_bridge.py` TCP server on `127.0.0.1:47614`); launched automatically or standalone |
 | `freefall/` | — | Git submodule: the Sankalpa fork of Freefall (client and brain) |
-| `tests/` | — | `test_tracker.py` (the daemon's unit tests), `01-pointer-move.sh` (manual pointer test); the Rust tests are `cargo test` in `rs/` |
+| `tests/` | — | `test_tracker.py` (the daemon's unit tests), `fake_trays/` (fake pre-op and post-op tray videos and a marked run of the count on them, [how to](tests/fake_trays/README.md)), `01-pointer-move.sh` (manual pointer test); the Rust tests are `cargo test` in `rs/` |
 | `state/` | `~/.local/state/freefall` | Rolling last-5 request logs (`recent-requests.log` and `recent-requests.json`) |
 | `.venv-track/`, `models/` | — | The tracker's virtualenv (`torch`, `ultralytics`), its downloaded models and the speech model (`ggml-base.bin`); not in git |
 
