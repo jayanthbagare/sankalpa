@@ -12,6 +12,7 @@ It is separate from the rest of Sankalpa: nothing here is imported by, or import
 npm install
 npm run dev      # play locally
 npm test         # checks the script, catalogue and scoring
+npm run test:play  # plays six whole games in Chrome on the built site, about 80 seconds
 npm run build    # writes dist/, which can be served from any address
 ```
 

@@ -6,12 +6,28 @@ import { buildTheatre, environment, TABLE_Y, MAYO_Y } from './theatre.js';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const ease = (t) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
 
+// How much to draw, best first. A slow computer moves down this list until it keeps up.
+const LEVELS = [
+  { pixels: 4e6, idle: 30 },
+  { pixels: 2.2e6, idle: 30, simple: true },
+  { pixels: 1.2e6, idle: 24, simple: true },
+  { pixels: .5e6, idle: 8, simple: true },
+];
+// Without the graphics chip the browser draws every pixel on the processor, tens of times slower.
+function drawsInSoftware() {
+  const gl = document.createElement('canvas').getContext('webgl2'); if (!gl) return false;
+  let name = gl.getParameter(gl.RENDERER); // Chrome hides the name here, Firefox gives it
+  if (name === 'WebKit WebGL') { const x = gl.getExtension('WEBGL_debug_renderer_info'); if (x) name = gl.getParameter(x.UNMASKED_RENDERER_WEBGL); }
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return /llvmpipe|softpipe|swiftshader|swrast|software|basic render/i.test(name);
+}
+
 export class Stage {
   constructor(canvas) {
     this.canvas = canvas;
-    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    r.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
-    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap;
+    this.software = drawsInSoftware(); this.level = 0; this.shadowUntil = 0;
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.software, powerPreference: 'high-performance' });
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.shadowMap.autoUpdate = false; // see render()
     r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = .92;
     this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0x8fa9a8);
     this.scene.environment = environment(r); this.scene.environmentIntensity = .62;
@@ -28,10 +44,10 @@ export class Stage {
   }
 
   // ---------- table contents ----------
-  clear() { for (const o of this.items) this.scene.remove(o); this.items = []; this.held = null; this.highlight([]); this.tweens.clear(); }
+  clear() { this.wake(); for (const o of this.items) this.scene.remove(o); this.items = []; this.held = null; this.highlight([]); this.tweens.clear(); }
   add(id, pos, { yaw = 0, area = 'table', tag = null } = {}) {
     const o = makeInstrument(id); o.position.copy(pos); o.rotation.y = yaw; o.userData.home = { pos: pos.clone(), yaw }; o.userData.area = area; o.userData.tag = tag;
-    this.scene.add(o); this.items.push(o); return o;
+    this.scene.add(o); this.items.push(o); this.wake(); return o;
   }
   layTable(rows, instruments, skip = new Set(), counts = {}) {
     const z0 = [.275, .0, -.27];
@@ -47,6 +63,7 @@ export class Stage {
     for (let i = 0; i < n; i++) this.add('swab', V(-.56, MAYO_Y - .018 + i * .0112, -.67), { area: 'clean', yaw: (i % 3 - 1) * .05 });
   }
   layCount(total, used, sharps) { // swabs in fives, plus the sharps pad
+    this.wake();
     for (const o of this.items.filter(o => ['clean', 'mat', 'sharp'].includes(o.userData.area))) this.scene.remove(o);
     this.items = this.items.filter(o => !['clean', 'mat', 'sharp'].includes(o.userData.area));
     for (let i = 0; i < total; i++) {
@@ -66,6 +83,7 @@ export class Stage {
   of(id, areas) { return this.items.filter(o => o.userData.id === id && (!areas || areas.includes(o.userData.area))); }
 
   highlight(objs) {
+    this.wake();
     for (const g of this.glows) this.scene.remove(g); this.glows = [];
     for (const o of objs) {
       const s = o.userData.size ?? { x: .1, z: .15 }, g = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(s.x * 2.1, .1), Math.max(s.z * 1.5, .1)).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: this.glowMap, transparent: true, depthWrite: false, toneMapped: false }));
@@ -121,7 +139,7 @@ export class Stage {
     this.camera.lookAt(c.target); this.camera.translateY(-(c.shift ?? 0) * h); this.camera.translateX((c.shiftX ?? 0) * h * this.camera.aspect); this.camera.updateMatrixWorld();
   }
   resize() {
-    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight; this.renderer.setSize(w, h, false);
+    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight; this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2, Math.sqrt(LEVELS[this.level].pixels / (w * h)))); this.renderer.setSize(w, h, false); this.wake();
     this.camera.aspect = w / h; this.camera.fov = w > h ? 36 : 44; this.camera.updateProjectionMatrix(); this.snap();
   }
 
@@ -161,10 +179,35 @@ export class Stage {
     this.time += dt;
     for (const t of [...this.tweens]) { t.t += dt * 1000; const k = t.ms ? Math.min(1, t.t / t.ms) : 1; t.step(ease(k)); if (k === 1) { this.tweens.delete(t); t.res(); } }
     const g = this.goal(), k = Math.min(1, dt * 5); this.cam.target.lerp(g.target, k); this.cam.dist += (g.dist - this.cam.dist) * k; this.cam.pitch += (g.pitch - this.cam.pitch) * k; this.cam.shift += (g.shift - this.cam.shift) * k; this.cam.shiftX += (g.shiftX - this.cam.shiftX) * k;
-    this.applyCamera(); this.placeHeld(dt); this.theatre.update(this.time, dt);
+    this.applyCamera(); this.placeHeld(dt); const reaching = this.theatre.update(this.time, dt), h = this.held;
+    const panning = Math.abs(g.dist - this.cam.dist) + g.target.distanceTo(this.cam.target) + Math.abs(g.pitch - this.cam.pitch) + Math.abs(g.shift - this.cam.shift) + Math.abs(g.shiftX - this.cam.shiftX) > .002;
+    if (this.tweens.size || reaching || (h && (panning || h.k < 1 || Math.abs(h.flip - h.shown) > .01))) this.wake();
+    this.moving = panning || this.time < this.shadowUntil;
     for (const q of this.glows) q.material.opacity = .7 + Math.sin(this.time * 4) * .3;
     this.tick?.(dt);
   }
-  render() { this.renderer.render(this.scene, this.camera); }
-  run() { let last = performance.now(), n = 0; const f = (now) => { if (this.stopped) return; requestAnimationFrame(f); if (document.hidden || this.covered) { last = now; return; } const dt = Math.min(.05, (now - last) / 1000); last = now; this.advance(dt); this.render(); }; requestAnimationFrame(f); }
+  wake() { this.shadowUntil = this.time + .4; } // something other than the camera moves: shadows are drawn again for a moment
+  render() { this.renderer.shadowMap.needsUpdate = this.time <= this.shadowUntil; this.renderer.render(this.scene, this.camera); }
+  setLevel(n) { this.level = n; if (LEVELS[n].simple) this.theatre.simplify(); this.resize(); }
+  frameCost() { // milliseconds to draw one frame; reading a pixel back waits until it is really drawn
+    const gl = this.renderer.getContext(), draw = () => { this.render(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); };
+    draw(); const t = performance.now(); draw(); draw(); return (performance.now() - t) / 2; // the first one also prepares the shaders
+  }
+  run() {
+    const last = LEVELS.length - 1; if (this.software) this.setLevel(last);
+    while (this.level < last && this.frameCost() > 10) this.setLevel(this.level + 1);
+    let then = performance.now(), drawn = 0, gaps = [];
+    const f = (now) => {
+      if (this.stopped) return; requestAnimationFrame(f);
+      if (document.hidden || this.covered) { then = now; gaps = []; return; }
+      const gap = now - then; then = now; this.advance(Math.min(.25, gap / 1000));
+      if (!this.moving && now - drawn < 1000 / LEVELS[this.level].idle - 4) return; // little happens while the player thinks
+      drawn = now; this.render();
+      if (!this.moving) { gaps = []; return; }
+      if (gaps.push(gap) < 24) return;
+      // Some phones hold every page to 30 a second to save power, so a slow beat alone is not proof of slow drawing.
+      const usual = gaps.sort((a, b) => a - b)[12]; gaps = []; if (this.level < last && (usual > 40 || (usual > 22 && this.frameCost() > 7))) { this.setLevel(this.level + 1); this.render(); }
+    };
+    requestAnimationFrame(f);
+  }
 }
