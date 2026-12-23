@@ -32,6 +32,7 @@ All Sankalpa / Freefall scripts, configs, desktop entries, systemd service, and 
 | `models/tray_profile.npz`, `.json` | — | The active kit's visual prompts for the detector, and which class is which instrument (rebuilt from `state/instruments/`) |
 | `docs/clinical-guide.md` | — | The guide for clinical teams: setup, enrollment, counting, corrections, voice commands, troubleshooting |
 | `object-detection/` | — | Integrated webcam/video object-detection & hand-holding vision app (`main.py`, `src/vision_bridge.py` TCP server on `127.0.0.1:47614`); launched automatically or standalone |
+| `docs/presentation/` | — | The demo presentation for the clinical team: slides, clips and a PDF ([how to open](docs/presentation/README.md)) |
 | `game/` | — | Scrub nurse practice: a 3D browser game, separate from the rest ([how to](game/README.md)) |
 | `windows/` | — | Installer, launchers and guide for Windows |
 | `freefall/` | — | Git submodule: the Sankalpa fork of Freefall (client and brain) |
