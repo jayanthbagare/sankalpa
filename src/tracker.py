@@ -207,13 +207,17 @@ class Settings:
     verify_every_s: float = 8.0
     # Side of an ArUco marker (DICT_4X4_50) on the mat, in mm, for lengths; 0: none.
     aruco_marker_mm: float = 0.0
-    # Tray counts (src/counts.py): stable objects are aggregated over this
-    # window (1.5-2.0 s) with the tray clear, every settled mask is verified
-    # (waiting at most `count_verify_wait_s`), and a mask with
+    # Tray counts (src/counts.py): the tray is watched over this window
+    # (1.5-2.0 s) and must stay clear of hands; then its last picture is
+    # looked at again, larger and with a lower bar than the live loop's
+    # (src/closer.py: `count_size`, `count_confidence`), every outline in it
+    # is verified (waiting at most `count_verify_wait_s`), and a mask with
     # `overlap_area_ratio` times one tool's enrolled area (or a much less
     # solid outline) is a pile: OVERLAPPING TOOLS, and the count is not locked.
     count_window_s: float = 1.75
-    count_verify_wait_s: float = 8.0
+    count_verify_wait_s: float = 20.0
+    count_size: int = 1280
+    count_confidence: float = 0.03
     overlap_area_ratio: float = 1.6
     overlap_solidity_drop: float = 0.2
 
@@ -414,6 +418,8 @@ class Detection:
     instrument_id: str | None = None
     # The segmentation outline, in the same points as `box` (None: no mask).
     polygon: object = None
+    # The close look's outline it was made from (src/closer.py), if any.
+    look: object = None
 
 
 def _nested(a: Box, b: Box, least: float = 0.9) -> bool:
@@ -654,6 +660,10 @@ class CameraLost(RuntimeError):
     """No new picture from the camera: nothing may be counted."""
 
 
+class HandsInPicture(RuntimeError):
+    """The close look found a hand on the tray that the live loop had missed."""
+
+
 class CameraFeed:
     """The newest frame of a camera, stream or file, read on its own thread,
     so a slow detector never makes the picture lag (a stream is not left to
@@ -801,11 +811,15 @@ def draw_viewer(frame, message: dict, ghosts: list[dict] | None = None):
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "w", "h"))
         color = ROLE_COLORS.get(b.get("role")) or (AMBER if b.get("verify") else ORANGE)
         if b.get("fresh") is False:
-            # Kept a moment for looks only (not counted): a thin, dim outline.
+            # Not seen in this very frame: a thin, dim outline. One kept a
+            # moment for looks only says no more; one of a count (it has a
+            # role) keeps its number and name, for a person to check.
             cv2.rectangle(image, (x, y), (x + w, y + h), tuple(c // 2 for c in color), 1)
-            continue
-        cv2.rectangle(image, (x, y), (x + w, y + h), (0, 0, 0), 5)
-        cv2.rectangle(image, (x, y), (x + w, y + h), color, 3)
+            if not b.get("role"):
+                continue
+        else:
+            cv2.rectangle(image, (x, y), (x + w, y + h), (0, 0, 0), 5)
+            cv2.rectangle(image, (x, y), (x + w, y + h), color, 3)
         tag = b.get("label", "")
         if "id" in b:
             tag = f"#{b['id']} {tag}"
@@ -1130,7 +1144,7 @@ class Verifier:
         scores = ins.score_candidates(full, tip, banks, length, expected, s.verify_w_full, s.verify_w_tip,
                                       s.verify_w_length, s.length_tolerance_mm)
         return {**ins.verdict(scores, s.verify_floor, s.verify_margin), "length_mm": None if length is None else round(length, 1),
-                "scores": scores[:3]}
+                "scores": scores if job["kind"] == "look" else scores[:3]}
 
     def _work(self) -> None:
         while True:
@@ -1143,6 +1157,7 @@ class Verifier:
                 result = {"status": "UNVERIFIED", "instrument_id": None, "best_guess": None, "score": 0.0, "margin": 0.0,
                           "reason": f"{type(exc).__name__}: {exc}"}
             result.update(at=time.monotonic(), box=job.get("box"))
+            job["result"] = result  # for who waits on `done`: an outline of the close look is no track
             with self.lock:
                 if job.get("epoch", self.epoch) == self.epoch:
                     if tid >= 0:  # an enrolment's own views are no track
@@ -1418,6 +1433,8 @@ class Tracker:
         self.camera_lost = False
         self.notice: tuple[str, float] = ("", 0.0)
         self.norms: dict[str, dict | None] = {}
+        self.count_looks: dict[int, dict] = {}  # the last count's outlines, by number
+        self.count_untouched = False  # no hand has come to the tray since that count
 
     def new_consensus(self) -> Consensus:
         s = self.settings
@@ -1628,7 +1645,12 @@ class Tracker:
         box = d.box
         kx, ky = image.shape[1] / region[2], image.shape[0] / region[3]
         xyxy = [(box[0] - region[0]) * kx, (box[1] - region[1]) * ky, (box[0] + box[2] - region[0]) * kx, (box[1] + box[3] - region[1]) * ky]
-        crop, mask, _ = crop_for(image, region, box, d.polygon)
+        if d.look is not None:
+            import closer
+
+            crop, mask = closer.cut(image, d.look)
+        else:
+            crop, mask, _ = crop_for(image, region, box, d.polygon)
         self.flow.captured({"image": image.copy(), "box": xyxy, "crop": crop, "mask": mask})
         n = len(self.flow.views)
         log(f"enrolment view {n}/{self.flow.shots} of {self.flow.name!r} at {[round(v) for v in box]}")
@@ -1694,13 +1716,18 @@ class Tracker:
         resolved = instrument_id if self.registry.instrument(instrument_id) else self.registry.resolve(instrument_id)
         if not resolved:
             return {"ok": False, "error": f"no instrument {instrument_id!r}"}
+        counted = self.count_looks.get(track_id) if track_id in (self.count_state or {}).get("items", {}) else None
         last = self.track_last.get(int(track_id))
-        if last is None or self.last_frame is None or last[1] is None:
+        if counted is not None:
+            # The very outline that was counted, not what lies there by now.
+            crop, mask, box = counted["crop"], counted["mask"], counted["box"]
+        elif last is None or self.last_frame is None or last[1] is None:
             return {"ok": False, "error": f"no box #{track_id} in view"}
-        image, region = self.last_frame
-        crop, mask, _ = crop_for(image, region, last[0], last[1])
+        else:
+            image, region = self.last_frame
+            (crop, mask, _), box = crop_for(image, region, last[0], last[1]), last[0]
         job = {"kind": "learn", "track_id": int(track_id), "instrument_id": resolved, "crop": crop, "mask": mask,
-               "px_per_mm": self.px_per_mm(), "box": last[0], "source": "correction"}
+               "px_per_mm": self.px_per_mm(), "box": box, "source": "correction"}
         if not self.verifier.submit(job):
             return {"ok": False, "error": "the verifier is busy; say it again"}
         log(f"correction ({source}): #{track_id} is {resolved!r}")
@@ -1843,7 +1870,27 @@ class Tracker:
 
     # -- the loop
 
+    def counted_unseen(self, tracks: list) -> list[tuple]:
+        """What the close look counted and the live loop does not see: drawn
+        where it was counted, marked not fresh, so it can be named or tapped.
+        Only until a hand comes to the tray: then it may lie elsewhere."""
+        state = self.count_state
+        if not state or not self.count_untouched:
+            return []
+        shown = {rest[0].get("id") for _, _, *rest in tracks if rest and rest[0]}
+        out = []
+        for tid, it in state["items"].items():
+            box = tuple(it["box"])
+            if tid in shown or any(iou(box, b) >= 0.5 for _, b, *_ in tracks):
+                continue
+            extra = {"id": tid, "role": state["roles"].get(tid), "status": it["status"], "fresh": False}
+            if it["status"] == "UNVERIFIED" and it.get("best_guess_name"):
+                extra.update(verify=True, candidates=[it["best_guess_name"] + "?"])
+            out.append((it["name"], box, extra))
+        return out
+
     def show(self, tracks: list, hud: dict | None = None) -> None:
+        tracks = list(tracks) + self.counted_unseen(tracks)
         line = overlay_message(tracks, hud)
         if self.camera:
             # The boxes are in the camera picture's pixels: the viewer draws them.
@@ -1913,6 +1960,82 @@ class Tracker:
             found.append(Detection(label, box, float(conf), None, owner, polygon))
         return found
 
+    def look_closer(self, image) -> tuple[list, int]:
+        """One picture looked at large and with a low bar (src/closer.py):
+        every outline that may be a tool, with several for one tool, and how
+        many hands are in it. The plain words of `enroll_prompts` are asked
+        for next to what is tracked: they outline what the enrolled
+        instruments' own prompts miss. Outlines down to a third of
+        `count_confidence` come back: `closer.choose` keeps such a faint one
+        only when it is an enrolled tool beyond doubt. The live loop waits
+        meanwhile."""
+        import closer
+
+        s = self.settings
+        with self.lock:
+            names, instruments = self.names, self.instruments
+            words = [p.strip() for p in s.enroll_prompts.split(",") if p.strip()]
+            try:
+                self.bind(list(dict.fromkeys([*names, *words])), instruments)
+                classes, owners = list(self.classes), list(self.class_inst)
+                result = self.model.predict(
+                    image, imgsz=s.count_size, conf=s.count_confidence / 3, verbose=False,
+                    max_det=max(s.max_boxes, s.count_max_boxes) * 6, agnostic_nms=False, retina_masks=True,
+                )[0]
+            finally:
+                self.bind(names, instruments)
+        hands, looks = 0, []
+        confs, kinds = result.boxes.conf.tolist(), [int(c) for c in result.boxes.cls.tolist()]
+        for k, (conf, c) in enumerate(zip(confs, kinds)):
+            if classes[c] == HAND and HAND not in names:
+                hands += conf >= s.confidence
+            elif result.masks is not None:
+                mask = result.masks.data[k].cpu().numpy() > 0.5
+                looks += closer.looks_from(self.canonical(owners[c]) if owners[c] else classes[c], owners[c], conf, mask)
+        return looks, hands
+
+    def alone(self, image, region: Box) -> list[Detection]:
+        """While enrolling: what lies on the mat, by the close look. It
+        outlines what the live loop's bar misses, and it is the look a count
+        measures a tool by, so one tool's usual size is measured alike."""
+        import closer
+        import numpy as np
+
+        looks, hands = self.look_closer(image)
+        look, things = closer.only_one(looks)
+        if hands or look is None:
+            return []
+        import cv2
+
+        kx, ky = region[2] / image.shape[1], region[3] / image.shape[0]
+        contours, _ = cv2.findContours(look.mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        biggest = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(np.float32)
+        polygon = (biggest + np.array(look.at, np.float32)) * [kx, ky] + [region[0], region[1]]
+        x, y, w, h = look.box
+        d = Detection(look.label, (region[0] + x * kx, region[1] + y * ky, w * kx, h * ky), look.score, None, None, polygon)
+        d.look = look
+        return [d] * things
+
+    def judge(self, image, looks: list) -> None:
+        """Ask Tier B about every outline of the close look. One it had no
+        time for keeps no verdict: it can only ever be UNVERIFIED."""
+        import closer
+
+        if self.verifier is None or not self.verifier.banks:
+            return
+        deadline = time.monotonic() + self.settings.count_verify_wait_s
+        waiting = []
+        for k, look in enumerate(sorted(looks, key=lambda k: -k.score)):
+            crop, mask = closer.cut(image, look)
+            job = {"kind": "look", "track_id": -2000 - k, "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
+                   "box": look.box, "done": threading.Event(), "candidates": self.instruments}
+            if not self.submit_wait(job, max(0.0, deadline - time.monotonic())):
+                break
+            waiting.append((look, job))
+        for look, job in waiting:
+            if job["done"].wait(max(0.0, deadline - time.monotonic())):
+                look.verdict, look.scores = job["result"], list(job["result"].get("scores") or [])
+
     def count(self, raw: list[Detection], region: Box, whole: bool) -> tuple[list[Detection], list[tuple], dict]:
         """One frame's detections -> (the objects, their overlay extras, the
         HUD). Counting reads only this frame's detections and the consensus
@@ -1920,6 +2043,8 @@ class Tracker:
         s = self.settings
         now = time.monotonic()
         hands = [d.box for d in raw if d.label == HAND] if s.watch_hands else None
+        if hands:
+            self.count_untouched = False
         things = [d for d in raw if d.label != HAND or HAND in self.names]
         found = dedup(things, s.dedup_iou, s.ambiguity_margin)
         most = self.most_boxes()
@@ -1969,6 +2094,8 @@ class Tracker:
             extras.append(extra)
         if self.flow is not None and self.flow.phase == "waiting":
             things = [d for d in found if d.label != HAND]
+            if self.tray.value and not hands and not self.flow.need_touch and self.last_frame is not None:
+                things = self.alone(*self.last_frame) or things
             if self.flow.step(now, things, self.tray.value, len(hands or [])) == "capture":
                 self.capture_view(things[0])
             if self.flow.phase == "saving":
@@ -2252,6 +2379,11 @@ class Tracker:
             return {"ok": False, "error": "tracking stopped before the count was taken: count again"}
         if self.camera_lost:
             return {"ok": False, "error": "the camera gives no picture: check it and count again"}
+        # No hand in view, but not for long enough yet (the first frames of a
+        # slow computer come late): wait it out. A hand in view refuses at once.
+        patience = time.monotonic() + s.tray_clear_s + 5.0
+        while self.active and not self.tray.value and time.monotonic() < patience and not self.snapshot.get("hands"):
+            time.sleep(0.05)
         reason = cs.gate(self.tray.value)
         if reason:
             self.say(reason)
@@ -2270,7 +2402,17 @@ class Tracker:
             return {"ok": False, "error": agg.error, "gate": "hands" if agg.error == cs.HANDS_MESSAGE else None}
         # The very frame the count ended on, not one a hand may be in by now.
         (image, region), last = agg.evidence
-        items = self.examine(agg.result, image, region, last)
+        self.notice = ("COUNTING: looking closely", time.monotonic() + s.count_verify_wait_s)
+        try:
+            items = self.examine(agg.result, image, region, last)
+        except HandsInPicture as exc:
+            self.say(str(exc))
+            return {"ok": False, "error": str(exc), "gate": "hands"}
+        except Exception as exc:  # no count rather than a poorer one
+            log(f"the close look failed: {type(exc).__name__}: {exc}")
+            return {"ok": False, "error": f"the tray could not be counted: {exc}"}
+        finally:
+            self.notice = ("", 0.0)
         with self.session_lock:
             # Read again: it may have been corrected or confirmed during the count.
             session = self.store.new(kit) if session is None else self.store.load(session["session_id"])
@@ -2304,42 +2446,73 @@ class Tracker:
             self.last_seen_of = session["session_id"]
 
     def examine(self, result: list[dict], image, region: Box, last: dict) -> list[dict]:
-        """The aggregated tracks as count items: each settled mask verified
-        (Tier B), its outline checked against one tool's (a pile?), where it
-        lies on the tray."""
+        """The tray's picture as count items: looked at closely, every
+        outline verified (Tier B), one chosen for each tool, and that one
+        checked against one tool's outline (a pile?). `result` is what the
+        live loop held steady: its numbers are kept, and nothing it saw is
+        left out."""
+        import closer
         import counts as cs
+        import numpy as np
 
         s = self.settings
-        verdicts: dict[int, dict] = {}
-        if self.verifier is not None and self.verifier.banks:
-            waiting = []
-            for r in result:
-                seen = last.get(r["id"])
-                if seen is None or seen[1] is None:
-                    continue
-                crop, mask, _ = crop_for(image, region, seen[0], seen[1])
-                done = threading.Event()
-                job = {"kind": "verify", "track_id": r["id"], "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
-                       "box": seen[0], "done": done, "candidates": self.instruments}
-                if self.submit_wait(job):
-                    waiting.append((r["id"], done))
-            deadline = time.monotonic() + s.count_verify_wait_s
-            for tid, done in waiting:
-                if done.wait(max(0.0, deadline - time.monotonic())):
-                    verdicts[tid] = self.verifier.results.get(tid) or {}
-        names = self.names_map()
-        items = []
+        looks, hands = self.look_closer(image)
+        if hands:
+            raise HandsInPicture(cs.HANDS_MESSAGE)
+        kx, ky = image.shape[1] / region[2], image.shape[0] / region[3]
+        steady = []
         for r in result:
             seen = last.get(r["id"])
-            box = list(seen[0]) if seen else list(r["box"])
             polygon = seen[1] if seen else None
-            v = verdicts.get(r["id"])
-            detector = r.get("instrument_id")
+            if polygon is None:
+                continue
+            _, mask, (x0, y0) = crop_for(image, region, seen[0], polygon)
+            full = np.zeros(image.shape[:2], np.uint8)
+            full[y0:y0 + mask.shape[0], x0:x0 + mask.shape[1]] = mask
+            steady += closer.looks_from(r.get("label") or "", r.get("instrument_id"), s.confidence, full)[:1]
+        looks = closer.distinct(looks + steady)
+        self.judge(image, looks)
+        norms = {i: self.norm_for(i) for i in self.instruments}
+        # A marker on the mat has measured the lengths already (score_candidates).
+        chosen = closer.choose(looks, norms, s.verify_floor, s.verify_margin, use_size=not s.aruco_marker_mm,
+                               faint=s.count_confidence)
+        if len(chosen) > self.most_boxes():
+            raise ValueError(f"more than {self.most_boxes()} things in view: too many to count (tracker_count_max_boxes)")
+        boxes = [(k.box[0] / kx + region[0], k.box[1] / ky + region[1], k.box[2] / kx, k.box[3] / ky) for k in chosen]
+        numbers = self.number(boxes, result, last)
+        names = self.names_map()
+        items, self.count_looks = [], {}
+        heaped = closer.heap(chosen)
+        for k, (look, box, tid) in enumerate(zip(chosen, boxes, numbers)):
+            v = look.verdict or None
             instrument = v.get("instrument_id") if v and v.get("status") == "VERIFIED" else None
-            shape = cs.shape_of(polygon.tolist() if hasattr(polygon, "tolist") else polygon) if polygon is not None else None
-            pile = cs.overlap_suspected(shape, self.norm_for(instrument or detector), s.overlap_area_ratio, s.overlap_solidity_drop)
-            items.append(cs.make_item(r["id"], detector, v, box, region, shape, pile, names))
+            # Something that looks like no tool at all (a swab) is UNVERIFIED,
+            # not a pile: there is no one tool to measure it against.
+            like = instrument or (v or {}).get("best_guess") or look.instrument_id if not v or v["score"] >= 0.4 else None
+            pile = cs.overlap_suspected(look.shape, self.norm_for(like), s.overlap_area_ratio, s.overlap_solidity_drop) if like else None
+            pile = pile or ("lies across another tool, or under one" if k in heaped else None)
+            items.append(cs.make_item(tid, look.instrument_id, v, box, region, look.shape, pile, names))
+            crop, mask = closer.cut(image, look)
+            self.count_looks[tid] = {"crop": crop, "mask": mask, "box": box}
+        self.count_untouched = True
         return items
+
+    def number(self, boxes: list[Box], result: list[dict], last: dict) -> list[int]:
+        """The number of each counted box: that of the live track lying
+        there, so the box on screen and the count's item are one; else a new
+        one, never used by another."""
+        pairs = sorted(((iou(last[r["id"]][0] if r["id"] in last else tuple(r["box"]), b), k, r["id"])
+                        for k, b in enumerate(boxes) for r in result), reverse=True)
+        numbers: dict[int, int] = {}
+        for overlap, k, tid in pairs:
+            if overlap >= 0.5 and k not in numbers and tid not in numbers.values():
+                numbers[k] = tid
+        for k in range(len(boxes)):
+            if k not in numbers:
+                with self.lock:
+                    numbers[k] = self.consensus._next_id
+                    self.consensus._next_id += 1
+        return [numbers[k] for k in range(len(boxes))]
 
     def capture_media(self, session: dict, phase: str, image, region: Box, items: list[dict]) -> dict:
         """The tray picture (as seen, and with the count's boxes drawn) and a

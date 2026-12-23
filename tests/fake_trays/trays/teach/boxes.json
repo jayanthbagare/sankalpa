@@ -1,0 +1,434 @@
+{
+ "saw_blade_1.jpg": {
+  "id": "saw_blade",
+  "box": [
+   1046,
+   307,
+   1114,
+   696
+  ]
+ },
+ "saw_blade_2.jpg": {
+  "id": "saw_blade",
+  "box": [
+   875,
+   412,
+   1186,
+   683
+  ]
+ },
+ "saw_blade_3.jpg": {
+  "id": "saw_blade",
+  "box": [
+   706,
+   457,
+   1094,
+   547
+  ]
+ },
+ "saw_blade_4.jpg": {
+  "id": "saw_blade",
+  "box": [
+   673,
+   414,
+   1006,
+   660
+  ]
+ },
+ "drill_2_5_1.jpg": {
+  "id": "drill_2_5",
+  "box": [
+   775,
+   191,
+   917,
+   897
+  ]
+ },
+ "drill_2_5_2.jpg": {
+  "id": "drill_2_5",
+  "box": [
+   794,
+   243,
+   1333,
+   725
+  ]
+ },
+ "drill_2_5_3.jpg": {
+  "id": "drill_2_5",
+  "box": [
+   475,
+   490,
+   1180,
+   642
+  ]
+ },
+ "drill_2_5_4.jpg": {
+  "id": "drill_2_5",
+  "box": [
+   624,
+   219,
+   1037,
+   813
+  ]
+ },
+ "drill_plain_1.jpg": {
+  "id": "drill_plain",
+  "box": [
+   992,
+   266,
+   1122,
+   829
+  ]
+ },
+ "drill_plain_2.jpg": {
+  "id": "drill_plain",
+  "box": [
+   775,
+   377,
+   1234,
+   731
+  ]
+ },
+ "drill_plain_3.jpg": {
+  "id": "drill_plain",
+  "box": [
+   819,
+   500,
+   1385,
+   613
+  ]
+ },
+ "drill_plain_4.jpg": {
+  "id": "drill_plain",
+  "box": [
+   897,
+   323,
+   1291,
+   748
+  ]
+ },
+ "allis_1.jpg": {
+  "id": "allis",
+  "box": [
+   1064,
+   276,
+   1284,
+   775
+  ]
+ },
+ "allis_2.jpg": {
+  "id": "allis",
+  "box": [
+   850,
+   349,
+   1178,
+   755
+  ]
+ },
+ "allis_3.jpg": {
+  "id": "allis",
+  "box": [
+   774,
+   365,
+   1275,
+   585
+  ]
+ },
+ "allis_4.jpg": {
+  "id": "allis",
+  "box": [
+   732,
+   391,
+   1040,
+   803
+  ]
+ },
+ "long_clamp_1.jpg": {
+  "id": "long_clamp",
+  "box": [
+   649,
+   228,
+   879,
+   871
+  ]
+ },
+ "long_clamp_2.jpg": {
+  "id": "long_clamp",
+  "box": [
+   915,
+   294,
+   1431,
+   811
+  ]
+ },
+ "long_clamp_3.jpg": {
+  "id": "long_clamp",
+  "box": [
+   525,
+   494,
+   1167,
+   723
+  ]
+ },
+ "long_clamp_4.jpg": {
+  "id": "long_clamp",
+  "box": [
+   686,
+   193,
+   1164,
+   742
+  ]
+ },
+ "trocar_1.jpg": {
+  "id": "trocar",
+  "box": [
+   856,
+   240,
+   1005,
+   778
+  ]
+ },
+ "trocar_2.jpg": {
+  "id": "trocar",
+  "box": [
+   860,
+   401,
+   1325,
+   742
+  ]
+ },
+ "trocar_3.jpg": {
+  "id": "trocar",
+  "box": [
+   863,
+   470,
+   1405,
+   607
+  ]
+ },
+ "trocar_4.jpg": {
+  "id": "trocar",
+  "box": [
+   846,
+   281,
+   1258,
+   687
+  ]
+ },
+ "double_retractor_1.jpg": {
+  "id": "double_retractor",
+  "box": [
+   913,
+   253,
+   1068,
+   760
+  ]
+ },
+ "double_retractor_2.jpg": {
+  "id": "double_retractor",
+  "box": [
+   947,
+   352,
+   1358,
+   779
+  ]
+ },
+ "double_retractor_3.jpg": {
+  "id": "double_retractor",
+  "box": [
+   681,
+   425,
+   1185,
+   608
+  ]
+ },
+ "double_retractor_4.jpg": {
+  "id": "double_retractor",
+  "box": [
+   958,
+   359,
+   1371,
+   782
+  ]
+ },
+ "curved_retractor_1.jpg": {
+  "id": "curved_retractor",
+  "box": [
+   839,
+   158,
+   979,
+   863
+  ]
+ },
+ "curved_retractor_2.jpg": {
+  "id": "curved_retractor",
+  "box": [
+   746,
+   319,
+   1362,
+   788
+  ]
+ },
+ "curved_retractor_3.jpg": {
+  "id": "curved_retractor",
+  "box": [
+   773,
+   495,
+   1480,
+   651
+  ]
+ },
+ "curved_retractor_4.jpg": {
+  "id": "curved_retractor",
+  "box": [
+   730,
+   310,
+   1246,
+   892
+  ]
+ },
+ "sonnabend_1.jpg": {
+  "id": "sonnabend",
+  "box": [
+   703,
+   178,
+   837,
+   913
+  ]
+ },
+ "sonnabend_2.jpg": {
+  "id": "sonnabend",
+  "box": [
+   634,
+   198,
+   1182,
+   827
+  ]
+ },
+ "sonnabend_3.jpg": {
+  "id": "sonnabend",
+  "box": [
+   536,
+   385,
+   1268,
+   632
+  ]
+ },
+ "sonnabend_4.jpg": {
+  "id": "sonnabend",
+  "box": [
+   722,
+   166,
+   1226,
+   822
+  ]
+ },
+ "glenoid_forked_1.jpg": {
+  "id": "glenoid_forked",
+  "box": [
+   949,
+   175,
+   1121,
+   914
+  ]
+ },
+ "glenoid_forked_2.jpg": {
+  "id": "glenoid_forked",
+  "box": [
+   660,
+   227,
+   1098,
+   861
+  ]
+ },
+ "glenoid_forked_3.jpg": {
+  "id": "glenoid_forked",
+  "box": [
+   612,
+   414,
+   1356,
+   554
+  ]
+ },
+ "glenoid_forked_4.jpg": {
+  "id": "glenoid_forked",
+  "box": [
+   782,
+   263,
+   1329,
+   809
+  ]
+ },
+ "round_retractor_1.jpg": {
+  "id": "round_retractor",
+  "box": [
+   843,
+   224,
+   948,
+   973
+  ]
+ },
+ "round_retractor_2.jpg": {
+  "id": "round_retractor",
+  "box": [
+   533,
+   219,
+   1101,
+   748
+  ]
+ },
+ "round_retractor_3.jpg": {
+  "id": "round_retractor",
+  "box": [
+   403,
+   508,
+   1149,
+   643
+  ]
+ },
+ "round_retractor_4.jpg": {
+  "id": "round_retractor",
+  "box": [
+   816,
+   305,
+   1422,
+   790
+  ]
+ },
+ "retractor_blade_1.jpg": {
+  "id": "retractor_blade",
+  "box": [
+   961,
+   398,
+   1065,
+   635
+  ]
+ },
+ "retractor_blade_2.jpg": {
+  "id": "retractor_blade",
+  "box": [
+   794,
+   432,
+   970,
+   629
+  ]
+ },
+ "retractor_blade_3.jpg": {
+  "id": "retractor_blade",
+  "box": [
+   1022,
+   504,
+   1262,
+   593
+  ]
+ },
+ "retractor_blade_4.jpg": {
+  "id": "retractor_blade",
+  "box": [
+   715,
+   459,
+   889,
+   661
+  ]
+ }
+}

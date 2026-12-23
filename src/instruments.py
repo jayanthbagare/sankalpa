@@ -331,12 +331,14 @@ class Registry:
 
     def shape_norm(self, instrument_id: str) -> dict | None:
         """The stored norm, else one worked out from the enrolment reference
-        crops (instruments enrolled before norms were kept), and stored."""
+        crops (instruments enrolled before norms, or the range of their views,
+        were kept), and stored."""
         record = self.instrument(instrument_id)
         if record is None:
             return None
-        if record.get("shape_norm"):
-            return record["shape_norm"]
+        stored = record.get("shape_norm")
+        if stored and stored.get("length"):
+            return stored
         import counts
 
         shapes = []
@@ -354,7 +356,7 @@ class Registry:
                 shapes.append(mask_shape(np.any(image != 128, axis=2).astype(np.uint8) * 255))
         norm = counts.shape_norm(shapes)
         self.set_shape_norm(instrument_id, norm)
-        return norm
+        return norm or stored
 
     def summary(self) -> dict:
         with self.lock:
@@ -400,16 +402,22 @@ def polygon_mask(polygon: np.ndarray, shape: tuple[int, int], offset: tuple[floa
 
 
 def mask_shape(mask: np.ndarray) -> dict | None:
-    """Area and solidity of a mask's largest outline (src/counts.py: shape_of)."""
+    """Area, solidity and length of everything in a mask (src/counts.py: shape_of).
+    A tool's mask often comes in pieces (glare, blood, a thin shaft): all of
+    them are measured, so half a tool is never taken for the whole."""
     import cv2
 
     import counts
 
     contours, _ = cv2.findContours((mask > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    if not contours:
+    area = sum(cv2.contourArea(c) for c in contours)
+    if area <= 0:
         return None
-    biggest = max(contours, key=cv2.contourArea).reshape(-1, 2)
-    return counts.shape_of(biggest.tolist())
+    hull = counts.polygon_area(cv2.convexHull(np.concatenate(contours)).reshape(-1, 2).tolist())
+    if hull <= 0:
+        return None
+    axis = principal_axis(mask)
+    return {"area": round(area, 1), "solidity": round(min(1.0, area / hull), 4), "length": round(axis["length"], 1) if axis else None}
 
 
 def principal_axis(mask: np.ndarray) -> dict | None:

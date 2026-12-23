@@ -53,11 +53,25 @@ def background_distance(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return dist.reshape(h, w), diff.reshape(h, w, 3)
 
 
-def cut_out(photo: np.ndarray, size: int = 1600) -> list[np.ndarray]:
+def polygon(points: list, shape: tuple) -> np.ndarray:
+    """A mask of a shape given in fractions of the photo's width and height."""
+    h, w = shape[:2]
+    return cv2.fillPoly(np.zeros((h, w), np.uint8), [np.int32([[x * w, y * h] for x, y in points])], 255)
+
+
+def cut_out(photo: np.ndarray, size: int = 1600, erase: list = (), solid: list = ()) -> list[np.ndarray]:
     """Every instrument in the photo as a BGRA picture, left to right.
-    Soft shadows are left behind; holes (finger rings) are see-through."""
+    Soft shadows are left behind; holes (finger rings) are see-through.
+    `erase`: polygons in which writing is wiped off (an owner's name).
+    `solid`: polygons without holes, where bright steel looks like background."""
     k = min(1.0, size / max(photo.shape[:2]))
     image = cv2.resize(photo, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else photo.copy()
+    for points in erase:
+        where = cv2.GaussianBlur(polygon(points, image.shape), (0, 0), 3)[..., None] / 255.0
+        image = (image * (1 - where) + cv2.medianBlur(image, 61) * where).astype(np.uint8)
+    filled = np.zeros(image.shape[:2], bool)
+    for points in solid:
+        filled |= polygon(points, image.shape) > 0
     dist, diff = background_distance(image)
     grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
     grad = cv2.magnitude(cv2.Sobel(grey, cv2.CV_32F, 1, 0), cv2.Sobel(grey, cv2.CV_32F, 0, 1))
@@ -73,7 +87,7 @@ def cut_out(photo: np.ndarray, size: int = 1600) -> list[np.ndarray]:
             region = labels == i
             area = stats[i, cv2.CC_STAT_AREA]
             in_shade = area < 6000 and float(np.median(diff[..., 0][region])) > -25 and float(np.mean(shadow[region])) > 0.5
-            if area < 120 or (float(np.median(dist[region])) > 7 and not in_shade):
+            if area < 120 or filled[region].mean() > 0.5 or (float(np.median(dist[region])) > 7 and not in_shade):
                 mask[region] = 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
@@ -313,7 +327,7 @@ class Kit:
                     photo = cv2.imread(str(photos / name))
                     if photo is None:
                         raise SystemExit(f"no photo {photos / name}")
-                    cache[name] = cut_out(photo)
+                    cache[name] = cut_out(photo, erase=view.get("erase", ()), solid=view.get("solid", ()))
                 found = cache[name]
                 if "piece" not in view and len(found) != 1:
                     raise SystemExit(f"{name}: {len(found)} things found; say which with \"piece\"")
@@ -387,7 +401,7 @@ def film(scene: np.ndarray, path: Path, rng: np.random.Generator) -> None:
     phase = rng.uniform(0, 2 * np.pi, 4)
     big = cv2.copyMakeBorder(cv2.GaussianBlur(scene, (3, 3), 0), 8, 8, 8, 8, cv2.BORDER_REFLECT)
     command = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(FPS),
-               "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)]
+               "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path)]
     out = subprocess.Popen(command, stdin=subprocess.PIPE)
     n = FPS * SECONDS
     for f in range(n):
@@ -420,7 +434,7 @@ def teach_pictures(kit: Kit, folder: Path, rng: np.random.Generator, shots: int 
             scene = surface.copy()
             paste(scene, piece, x, y)
             name = f"{ident}_{k + 1}.jpg"
-            cv2.imwrite(str(folder / name), scene, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            cv2.imwrite(str(folder / name), scene, [cv2.IMWRITE_JPEG_QUALITY, 80])
             ys, xs = np.nonzero(piece[..., 3] > 128)
             boxes[name] = {"id": ident, "box": [int(x + xs.min()), int(y + ys.min()), int(x + xs.max()) + 1, int(y + ys.max()) + 1]}
     (folder / "boxes.json").write_text(json.dumps(boxes, indent=1))
@@ -451,7 +465,7 @@ def make(kit: Kit, scenario: dict, number: int, seed: int, out: Path, stills_onl
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--photos", type=Path, required=True, help="folder with the instrument photos named in the kit file")
-    parser.add_argument("--out", type=Path, required=True, help="where the videos go (keep it out of git)")
+    parser.add_argument("--out", type=Path, required=True, help="where the videos go")
     parser.add_argument("--kit", type=Path, default=HERE / "kit.json")
     parser.add_argument("--only", action="append", help="one scenario id; may be repeated")
     parser.add_argument("--seed", type=int, default=1, help="another seed lays and bloodies every tray differently")
