@@ -61,6 +61,17 @@ The "before" column was measured on an earlier set laid by the same program. The
 `trays/` (seed 4) was made after the last fix. The three missed boxes: a 2.5 mm drill outlined only in part, and two
 instruments in the pile, which was flagged.
 
+## Ask for an instrument by name on them
+
+```bash
+.venv-track/bin/python tests/fake_trays/run_pointing.py --trays tests/fake_trays/trays --run ~/boxes-1 --taught ~/count-1 --stills ~/stills
+```
+
+It asks for every instrument on every video and compares the boxes with the truth. On `trays/`: 193 of 195 instruments
+got a box, 27 of those boxes amber ("check this one"), none with another instrument's name. The two without a box lie in
+the pile. `--heard` sends the requests the voice test understood instead (`tests/voice/run_voice.py --json`), one at a
+time.
+
 ## Add an instrument or a scenario
 
 Both are entries in `kit.json`. A photo needs one instrument (or several that do not touch) on a plain background.

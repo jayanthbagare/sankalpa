@@ -31,8 +31,9 @@ whisper_model = "base"
 # What Whisper is led to expect, as a short natural sentence ("{keyword}" is
 # the wake word). A sentence works better than a bare list of keywords, which
 # makes the smaller models drop the start of what was said. Empty: the
-# built-in prompt. Try one on a recording: `sankalpa listen --file x.wav`.
-whisper_initial_prompt = "{keyword}, track the Metzenbaum scissors, the DeBakey forceps and the Kocher clamp, then count the tray."
+# built-in prompt. The names of the enrolled instruments are added before it.
+# Try one on a recording: `sankalpa listen --file x.wav`.
+whisper_initial_prompt = "{keyword}, track the Metzenbaum scissors, the DeBakey forceps and the Kocher clamp, then lock the pre-op count and verify the post-op count."
 language = "en"
 cpu_threads = 4
 
@@ -171,6 +172,10 @@ tracker_count_window_s = 1.75
 tracker_count_verify_wait_s = 20.0
 tracker_count_size = 1280
 tracker_count_confidence = 0.03
+# An instrument asked for by name ("track the trocar", "where is the Allis?")
+# in a camera picture is found by the same close look, compared with the whole
+# kit, and looked for again after this many seconds (src/pointing.py).
+tracker_point_every_s = 5.0
 tracker_overlap_area_ratio = 1.6
 tracker_overlap_solidity_drop = 0.2
 # Who confirms a count (sankalpa confirm): "optional" initials, "single"

@@ -103,6 +103,18 @@ impl Config {
     /// Whisper's initial prompt. A sentence, as speech is, works better than
     /// a bare list of keywords: a list leads the smaller models to drop the
     /// start of what was said. Kept short (Whisper reads ~220 tokens of it).
+    /// The enrolled instruments' names, then the prompt. The prompt comes last:
+    /// Whisper leans most on the nearest words, and with the names nearest it
+    /// cuts the wake word short ("Saank, track the saw blade").
+    pub fn whisper_prompt_with(&self, registry: &crate::instruments::Registry) -> String {
+        let prompt = self.whisper_prompt();
+        // Whisper reads some 220 tokens of it, about four letters each.
+        match registry.sentence(700usize.saturating_sub(prompt.len())) {
+            Some(names) => format!("{names} {prompt}"),
+            None => prompt,
+        }
+    }
+
     pub fn whisper_prompt(&self) -> String {
         let title = self.title();
         let set = self.whisper_initial_prompt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -150,6 +162,13 @@ mod tests {
     fn whisper_is_given_a_sentence() {
         let cfg = Config::parse("whisper_initial_prompt = \"\"\"{keyword}, track the Metzenbaum scissors\n  and the DeBakey forceps.\"\"\"\n").unwrap();
         assert_eq!(cfg.whisper_prompt(), "Sankalpa, track the Metzenbaum scissors and the DeBakey forceps.");
+        // The enrolled instruments' names go before it: after it, Whisper cuts the wake word short.
+        let registry = crate::instruments::Registry::parse(
+            r#"{"instruments": {"a": {"canonical_name": "Drill bit, plain shank"}, "b": {"canonical_name": "Trocar"}}}"#,
+        );
+        let led = cfg.whisper_prompt_with(&registry);
+        assert!(led.starts_with("Track the ") && led.contains("Drill bit plain shank") && led.ends_with("DeBakey forceps."), "{led}");
+        assert_eq!(cfg.whisper_prompt_with(&Default::default()), cfg.whisper_prompt());
         // Unset: the built-in prompt, as before.
         assert!(Config::default().whisper_prompt().starts_with("Sankalpa. Hey Sankalpa."));
         // Too long: cut at a sentence end.

@@ -10,7 +10,8 @@ that needs ultralytics and OpenCV. The `sankalpa` program (rs/) understands
 the spoken request, starts the daemon and talks to it over a socket, one
 JSON message per line.
 
-Everything runs on this computer; no screenshot leaves it. A daemon keeps an
+Everything runs on this computer, but for the one question below, which
+`tracker_ask_model = false` switches off. A daemon keeps an
 open-vocabulary detector (YOLOE, text prompted) loaded, so a new request only
 has to encode its words. While tracking it loops:
 
@@ -45,6 +46,9 @@ Instruments are taught by showing (src/instruments.py, `sankalpa enroll`):
 prompts (models/tray_profile.npz); a frozen DINOv2 verifier checks settled
 look-alikes by their whole shape, their tip and their length, and says
 UNVERIFIED rather than guess.
+
+An instrument asked for by name in camera mode is found by the count's
+close look, compared with the whole kit (src/closer.py, src/pointing.py).
 
 Tray counts (src/counts.py, `sankalpa count`): an assistive cross-check
 beside the mandatory manual count, never instead of it. "Lock pre-op count"
@@ -218,6 +222,9 @@ class Settings:
     count_verify_wait_s: float = 20.0
     count_size: int = 1280
     count_confidence: float = 0.03
+    # An instrument asked for by name in camera mode is found by the same close
+    # look (src/pointing.py), again after this many seconds.
+    point_every_s: float = 5.0
     overlap_area_ratio: float = 1.6
     overlap_solidity_drop: float = 0.2
 
@@ -687,12 +694,21 @@ class CameraFeed:
         self.lock = threading.Lock()
         self.running = True
         self.got = threading.Event()
-        threading.Thread(target=self._read, name="camera", daemon=True).start()
+        self.reader = threading.Thread(target=self._read, name="camera", daemon=True)
+        self.reader.start()
         if not self.got.wait(10):
             self.close()
             raise RuntimeError(f"no frame from {safe_source(source)!r}")
 
     def _read(self) -> None:
+        """The reader's thread. Only it ever touches the capture: OpenCV hangs
+        or crashes when one is released while another thread reads from it."""
+        try:
+            self._read_frames()
+        finally:
+            self.cap.release()
+
+    def _read_frames(self) -> None:
         import cv2
 
         retried = time.monotonic()
@@ -723,8 +739,6 @@ class CameraFeed:
             self.cap = open_capture(self.source)
         except Exception:
             pass  # not back yet: read() goes on failing, and it is tried again
-        if not self.running:
-            self.cap.release()  # closed meanwhile: do not leave the camera on
 
     def stale(self) -> bool:
         with self.lock:
@@ -747,11 +761,11 @@ class CameraFeed:
         return frame[max(0, y) : y + h, max(0, x) : x + w]
 
     def close(self) -> None:
+        """Ask the reader to stop and let go of the camera, and wait a moment
+        so that the same camera can be opened again. A reader stuck in a dead
+        stream lets go by itself when its read returns."""
         self.running = False
-        try:
-            self.cap.release()
-        except Exception:
-            pass
+        self.reader.join(2.0)
 
 
 AMBER = (0, 191, 255)  # BGR
@@ -759,6 +773,7 @@ ORANGE = (13, 115, 255)
 GREEN = (90, 200, 60)
 RED = (40, 40, 230)
 MAGENTA = (200, 60, 220)
+CYAN = (235, 210, 0)
 # A count's boxes (src/counts.py item_roles): accounted for, an extra one,
 # one to check by eye, a pile of tools.
 ROLE_COLORS = {"matched": GREEN, "extra": MAGENTA, "unverified": AMBER, "overlap": RED}
@@ -810,6 +825,11 @@ def draw_viewer(frame, message: dict, ghosts: list[dict] | None = None):
     for b in message.get("boxes", []):
         x, y, w, h = (int(round(b[k])) for k in ("x", "y", "w", "h"))
         color = ROLE_COLORS.get(b.get("role")) or (AMBER if b.get("verify") else ORANGE)
+        if b.get("asked"):
+            # Asked for by name: the box everyone is looking for.
+            if b.get("status") != "UNVERIFIED":
+                color = CYAN
+            cv2.rectangle(image, (x - 6, y - 6), (x + w + 6, y + h + 6), color, 4)
         if b.get("fresh") is False:
             # Not seen in this very frame: a thin, dim outline. One kept a
             # moment for looks only says no more; one of a count (it has a
@@ -875,7 +895,7 @@ def hud_text(hud: dict) -> str:
 def hud_lines(hud: dict) -> list[str]:
     """The HUD: the tally line, then a count's state and a passing notice
     ("Hands detected ..."), each on its own line (rs/src/gui/mod.rs: Hud::text)."""
-    return [hud_text(hud)] + [str(hud[k]) for k in ("reconcile", "notice") if hud.get(k)]
+    return [hud_text(hud)] + [str(hud[k]) for k in ("reconcile", "asked", "notice") if hud.get(k)]
 
 
 # ------------------------------------------------------------------ instruments: enrolment (Tier A)
@@ -1435,6 +1455,13 @@ class Tracker:
         self.norms: dict[str, dict | None] = {}
         self.count_looks: dict[int, dict] = {}  # the last count's outlines, by number
         self.count_untouched = False  # no hand has come to the tray since that count
+        # What was asked for by name (src/pointing.py), and what the close look found.
+        self.asked: list[str] = []
+        self.asked_at = 0.0
+        self.spots: list = []
+        self.spots_said = ""  # "" until the first look for it is done
+        self.spotting = False
+        self.spotted_at = 0.0
 
     def new_consensus(self) -> Consensus:
         s = self.settings
@@ -1571,6 +1598,7 @@ class Tracker:
         if self.model is None:
             return {"ok": False, "error": self.error or "the models are still loading"}
         t0 = time.perf_counter()
+        singled = resolve and "*" not in (instruments or [])  # some instruments by name, not the kit
         if resolve:
             names, instruments = self.split_names(names, instruments or [])
         else:
@@ -1602,6 +1630,7 @@ class Tracker:
             self.generation += 1
             self.active = True
             self.started = self.last_use = time.monotonic()
+            self.point_at(instruments if singled and self.camera and not self.teaching else [])
         where = f"camera {safe_source(self.source)!r}, local only" if self.camera else "the screen"
         log(f"tracking {names + [instrument_label(i) for i in instruments]} in {where} (bound in {(time.perf_counter() - t0) * 1000:.0f} ms)")
         if self.flow is not None and self.flow.phase == "test":
@@ -1689,7 +1718,7 @@ class Tracker:
             flow.message = f"TEST: put the {record['canonical_name']} among other tools and say \"Sankalpa, track {record['canonical_name']}\""
             log(f"enrolled {instrument_id!r}: {len(flow.views)} views; testing among {kit}")
             toast(f"{record['canonical_name']} enrolled", flow.message)
-            self.track([], None, kit or [instrument_id])
+            self.track([], None, kit or [instrument_id], resolve=False)
         except Exception as exc:
             flow.phase = "failed"
             flow.message = f"Enrolment failed: {type(exc).__name__}: {exc}"
@@ -1772,7 +1801,7 @@ class Tracker:
                 crop, mask, _ = crop_for(image, region, last[0], last[1])
                 done = threading.Event()
                 job = {"kind": "verify", "track_id": o["id"], "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
-                       "box": last[0], "done": done, "candidates": self.instruments}
+                       "box": last[0], "done": done, "candidates": self.rivals()}
                 if self.submit_wait(job):
                     events.append(done)
             deadline = time.monotonic() + wait_s
@@ -1833,6 +1862,7 @@ class Tracker:
                 self.aggregator.fail("tracking stopped")
             was = self.active
             self.active = False
+            self.point_at([])
             self.generation += 1
             self.last_use = time.monotonic()
         self.show([])
@@ -1889,8 +1919,110 @@ class Tracker:
             out.append((it["name"], box, extra))
         return out
 
+    # -- an instrument asked for by name (src/pointing.py)
+
+    def rivals(self) -> list[str]:
+        """What an outline is compared with: the whole kit, whatever is
+        tracked. Compared only with the one asked for, a look-alike passes for it."""
+        kit = [i for i in self.registry.kit_instruments() if i in self.profile] if self.registry else []
+        return list(dict.fromkeys([*self.instruments, *self.asked, *kit]))
+
+    @property
+    def teaching(self) -> bool:
+        """An instrument is being shown (its trial afterwards is a request like any other)."""
+        return self.flow is not None and self.flow.phase != "test"
+
+    def point_at(self, instruments: list[str]) -> None:
+        with self.lock:
+            self.asked, self.asked_at = list(instruments), time.monotonic()
+            self.spots, self.spots_said, self.spotted_at = [], "", 0.0
+
+    def point(self, image, region: Box) -> None:
+        """Every frame while something is asked for: its boxes follow the
+        picture, and now and then another close look is taken, on its own
+        thread. Not while a count is taken or an instrument taught."""
+        import pointing
+
+        if not self.asked:
+            return
+        pointing.follow(self.spots, image)
+        busy = self.spotting or self.teaching or self.count_lock.locked()
+        if busy or time.monotonic() - self.spotted_at < (self.settings.point_every_s if self.spots_said else 0.3):
+            return
+        self.spotting = True
+        threading.Thread(target=self.spot, args=(image, region, self.asked_at), name="spot", daemon=True).start()
+
+    def spot(self, image, region: Box, asked_at: float) -> None:
+        import closer
+        import pointing
+
+        try:
+            asked, kit, s = list(self.asked), self.rivals(), self.settings
+            looks, hands = self.look_closer(image, kit)
+            if hands:
+                return  # the last boxes still follow what is seen of them
+            looks = closer.distinct(looks)
+            self.judge(image, looks, kit, number=-4000)
+            chosen = closer.choose(looks, {i: self.norm_for(i) for i in kit}, s.verify_floor, s.verify_margin,
+                                   use_size=not s.aruco_marker_mm, faint=s.count_confidence)
+            spots = pointing.spots_from(image, chosen, asked, self.canonical)
+            unnamed = sum(1 for k in chosen if (k.verdict or {}).get("status") != "VERIFIED")
+            said = pointing.summary(asked, spots, unnamed, self.canonical)
+            if self.last_frame is not None:
+                pointing.follow(spots, self.last_frame[0])  # the picture went on meanwhile
+            with self.lock:
+                if asked_at != self.asked_at or not self.active:
+                    return  # something else is asked for now
+                changed = said != self.spots_said
+                self.spots, self.spots_said = spots, said
+            wall = time.time()
+            for spot in spots:
+                if spot.sure:
+                    self.last_seen.update(spot.instrument_id, wall, spot.box, region)
+            if changed:
+                log(f"asked for: {said}")
+        except Exception as exc:
+            log(f"looking for what was asked: {type(exc).__name__}: {exc}")
+        finally:
+            self.spotted_at = time.monotonic()
+            self.spotting = False
+
+    def with_asked(self, tracks: list) -> list:
+        """The boxes with those of what was asked for: a counted box keeps
+        its number. Once the close look is done, a live box that claims to be
+        what was asked for where the look saw something else is not drawn."""
+        if not self.asked or not self.spots_said:
+            return tracks
+        names, singled = {self.canonical(i) for i in self.asked}, set(self.instruments) <= set(self.asked)
+        spots = [s for s in self.spots if s.seen]
+        out = []
+        for label, box, *rest in tracks:
+            extra = (rest[0] if rest else None) or {}
+            if extra.get("role") or not (label in names or (singled and "id" in extra)):
+                out.append((label, box, extra))
+        for s in spots:
+            extra = {"asked": True, "status": "VERIFIED" if s.sure else "UNVERIFIED"}
+            if not s.sure:
+                extra.update(verify=True, candidates=[s.name + "?"])
+            at = max(range(len(out)), key=lambda k: iou(out[k][1], s.box), default=None)
+            if at is not None and out[at][2].get("role") and iou(out[at][1], s.box) >= 0.5:
+                label, box, counted = out[at]
+                # What the count or a person has named it stands.
+                if label == s.name or counted.get("status") == "UNVERIFIED":
+                    out[at] = (label, box, {**counted, "asked": True})
+            else:
+                out.append((s.name if s.sure else "", s.box, extra))
+        return out
+
     def show(self, tracks: list, hud: dict | None = None) -> None:
-        tracks = list(tracks) + self.counted_unseen(tracks)
+        tracks = self.with_asked(list(tracks) + self.counted_unseen(tracks))
+        if hud and self.asked:
+            hud = {**hud, "asked": self.spots_said or "LOOKING FOR: " + ", ".join(self.canonical(i) for i in self.asked)}
+            if self.spots_said and set(self.instruments) <= set(self.asked) and not self.names:
+                # The live loop's own tally misses most of these: say what is boxed.
+                hud["count"] = sum(1 for s in self.spots if s.seen)
+                hud["unverified"] = sum(1 for s in self.spots if s.seen and not s.sure)
+                hud.pop("verify", None)
         line = overlay_message(tracks, hud)
         if self.camera:
             # The boxes are in the camera picture's pixels: the viewer draws them.
@@ -1960,14 +2092,15 @@ class Tracker:
             found.append(Detection(label, box, float(conf), None, owner, polygon))
         return found
 
-    def look_closer(self, image) -> tuple[list, int]:
+    def look_closer(self, image, kit: list[str] | None = None) -> tuple[list, int]:
         """One picture looked at large and with a low bar (src/closer.py):
         every outline that may be a tool, with several for one tool, and how
         many hands are in it. The plain words of `enroll_prompts` are asked
         for next to what is tracked: they outline what the enrolled
         instruments' own prompts miss. Outlines down to a third of
         `count_confidence` come back: `closer.choose` keeps such a faint one
-        only when it is an enrolled tool beyond doubt. The live loop waits
+        only when it is an enrolled tool beyond doubt. `kit`: look for these
+        instruments, not only for what is tracked. The live loop waits
         meanwhile."""
         import closer
 
@@ -1976,7 +2109,7 @@ class Tracker:
             names, instruments = self.names, self.instruments
             words = [p.strip() for p in s.enroll_prompts.split(",") if p.strip()]
             try:
-                self.bind(list(dict.fromkeys([*names, *words])), instruments)
+                self.bind(list(dict.fromkeys([*names, *words])), instruments if kit is None else kit)
                 classes, owners = list(self.classes), list(self.class_inst)
                 result = self.model.predict(
                     image, imgsz=s.count_size, conf=s.count_confidence / 3, verbose=False,
@@ -2016,9 +2149,10 @@ class Tracker:
         d.look = look
         return [d] * things
 
-    def judge(self, image, looks: list) -> None:
-        """Ask Tier B about every outline of the close look. One it had no
-        time for keeps no verdict: it can only ever be UNVERIFIED."""
+    def judge(self, image, looks: list, kit: list[str] | None = None, number: int = -2000) -> None:
+        """Ask Tier B about every outline of the close look: which instrument
+        of `kit` (what is tracked) it is. One it had no time for keeps no
+        verdict: it can only ever be UNVERIFIED."""
         import closer
 
         if self.verifier is None or not self.verifier.banks:
@@ -2027,8 +2161,8 @@ class Tracker:
         waiting = []
         for k, look in enumerate(sorted(looks, key=lambda k: -k.score)):
             crop, mask = closer.cut(image, look)
-            job = {"kind": "look", "track_id": -2000 - k, "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
-                   "box": look.box, "done": threading.Event(), "candidates": self.instruments}
+            job = {"kind": "look", "track_id": number - k, "crop": crop, "mask": mask, "px_per_mm": self.px_per_mm(),
+                   "box": look.box, "done": threading.Event(), "candidates": kit or self.instruments}
             if not self.submit_wait(job, max(0.0, deadline - time.monotonic())):
                 break
             waiting.append((look, job))
@@ -2170,7 +2304,7 @@ class Tracker:
                 image, region = self.last_frame
                 crop, mask, _ = crop_for(image, region, d.box, d.polygon)
                 self.verifier.submit({"kind": "verify", "track_id": i, "crop": crop, "mask": mask, "box": d.box,
-                                      "px_per_mm": self.px_per_mm(), "candidates": self.instruments})
+                                      "px_per_mm": self.px_per_mm(), "candidates": self.rivals()})
         return {i: results[i] for i in ids if i in results}
 
     # -- camera mode
@@ -2367,6 +2501,7 @@ class Tracker:
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
         began = time.time()
+        self.point_at([])  # the count has its own close look
         problem = self.ensure_kit_tracking(kit, request.get("source"))
         if problem:
             return {"ok": False, "error": problem}
@@ -2662,7 +2797,21 @@ class Tracker:
         return {"ok": True, "session_id": session["session_id"], "status": session["status"], "sign_off": sign}
 
     def callout(self, instrument_ids: list[str]) -> dict:
-        """A nurse calls an instrument by name: in view now, or where and when it was last seen."""
+        """A nurse calls an instrument by name: in view now, boxed in the
+        picture, or where and when it was last seen."""
+        if self.active and self.camera and not self.teaching and all(i in self.profile for i in instrument_ids):
+            self.point_at(instrument_ids)
+            asked_at, until = self.asked_at, time.monotonic() + self.settings.count_verify_wait_s
+            while not self.spots_said and asked_at == self.asked_at and time.monotonic() < until:
+                time.sleep(0.05)
+            text = self.spots_said if asked_at == self.asked_at else ""
+            if text:
+                gone = [i for i in instrument_ids if not any(s.instrument_id == i for s in self.spots)]
+                seen = [self.last_seen.callout(i, self.canonical(i), 0) for i in gone if i in self.last_seen.map]
+                text = "; ".join([text, *seen])
+                self.say(text, 8.0)
+                log(f"callout: {text}")
+                return {"ok": True, "message": text, "callouts": text.split("; "), "tracking": [self.canonical(i) for i in instrument_ids]}
         stable = self.snapshot.get("stable_objects", []) if self.active else []
         lines = []
         for instrument_id in instrument_ids:
@@ -2944,6 +3093,8 @@ class Tracker:
                 image = self.grab(region)
                 raw = self.detect(image, region, size)
                 self.last_frame = (image, region)
+                if camera_screen is not None and generation == self.generation:
+                    self.point(image, region)
                 if self.camera_lost:
                     self.camera_lost = False
                     self.say("The camera is back")

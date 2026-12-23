@@ -34,6 +34,22 @@ const ACCEPT: f64 = 0.8;
 const AMBIGUOUS: f64 = 0.02;
 
 impl Registry {
+    /// The instruments' names as a request, for Whisper to expect them: a
+    /// sentence, since a bare list makes it drop the start of what is said.
+    /// None without instruments. As many as fit in `most` characters.
+    pub fn sentence(&self, most: usize) -> Option<String> {
+        let mut said = String::new();
+        for inst in &self.instruments {
+            let name = inst.canonical_name.replace(',', "");
+            if said.len() + name.len() + 8 > most {
+                break;
+            }
+            said += if said.is_empty() { "Track the " } else { ", the " };
+            said += name.trim();
+        }
+        (!said.is_empty()).then(|| said + ".")
+    }
+
     pub fn load() -> Registry {
         let path = paths::state_dir().join("instruments").join("index.json");
         std::fs::read_to_string(path).ok().map(|text| Registry::parse(&text)).unwrap_or_default()
@@ -127,12 +143,82 @@ pub fn normalize(text: &str) -> String {
         .join(" ")
 }
 
-/// Lower case, ASCII letters and digits, no possessive; every word kept.
+/// Lower case, ASCII letters and digits, no possessive; every word kept, and
+/// numbers as they are written on an instrument: "two point five millimetre",
+/// "2.5mm" and "2.5 mm" are all "2 5 mm".
 fn normalize_words(text: &str) -> String {
     let lower = text.to_lowercase().replace("'s ", " ").replace("’s ", " ");
     let lower = lower.strip_suffix("'s").or_else(|| lower.strip_suffix("’s")).unwrap_or(&lower).to_string();
     let cleaned: String = lower.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect();
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut words: Vec<String> = Vec::new();
+    for word in cleaned.split_whitespace() {
+        // "2" and "mm" are two words.
+        let mut part = String::new();
+        for c in word.chars() {
+            if part.chars().next_back().is_some_and(|last| last.is_ascii_digit() != c.is_ascii_digit()) {
+                words.push(std::mem::take(&mut part));
+            }
+            part.push(c);
+        }
+        words.push(part);
+    }
+    let words: Vec<String> = words.iter().map(|w| written(w).to_string()).collect();
+    let digit = |w: Option<&String>| w.is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()));
+    let kept = words.iter().enumerate().filter(|(i, w)| {
+        *w != "point" || !(*i > 0 && digit(words.get(i - 1)) && digit(words.get(i + 1)))
+    });
+    kept.map(|(_, w)| w.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// A number or a unit said as a word, as it is written.
+fn written(word: &str) -> &str {
+    const DIGITS: [&str; 10] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    const WRITTEN: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    match word {
+        "millimeter" | "millimeters" | "millimetre" | "millimetres" | "mil" | "mils" => "mm",
+        _ => DIGITS.iter().position(|d| *d == word).map_or(word, |n| WRITTEN[n]),
+    }
+}
+
+/// Whether `said` is a shorter way to say `name`: two or more of its words,
+/// in its order ("saw blade" for "Stryker saw blade 6113", "curved retractor"
+/// for "Curved blade retractor"), or, less surely, in another ("2.5 mm drill
+/// bit"). The score does not depend on the name's length, so that "drill bit"
+/// fits both drills equally and is taken for neither (`AMBIGUOUS`).
+fn shortened(said: &str, name: &str) -> f64 {
+    let said: Vec<&str> = said.split_whitespace().collect();
+    let name: Vec<&str> = name.split_whitespace().collect();
+    if said.len() < 2 || said.len() > name.len() {
+        return 0.0;
+    }
+    if let Some(score) = in_order(&said, &name) {
+        return score;
+    }
+    let mut left = name.clone();
+    let all = said.iter().all(|word| {
+        let found = left.iter().position(|w| w == word).or_else(|| left.iter().position(|w| nearly(word, w)));
+        found.map(|k| left.remove(k)).is_some()
+    });
+    if all { 0.85 } else { 0.0 }
+}
+
+/// One word misheard for another ("glenite" for "glenoid").
+fn nearly(a: &str, b: &str) -> bool {
+    a.len() >= 4 && b.len() >= 4 && (text_similarity(a, b) >= 0.75 || sound_similarity(a, b) >= 0.88)
+}
+
+fn in_order(said: &[&str], name: &[&str]) -> Option<f64> {
+    let mut at = 0;
+    let mut exact = true;
+    for word in said {
+        // The same word further on is better than one that sounds like it.
+        let same = name[at..].iter().position(|w| w == word);
+        let close = || name[at..].iter().position(|w| nearly(word, w));
+        let step = same.or_else(close)?;
+        exact &= same.is_some();
+        at += step + 1;
+    }
+    Some(if exact { 0.9 } else { 0.85 })
 }
 
 /// A sound key, so spellings Whisper gives a name it does not know end up
@@ -215,8 +301,13 @@ fn text_similarity(a: &str, b: &str) -> f64 {
 
 /// How alike two sound keys are: only keys of three or more sounds count
 /// (a short one, like "pen" and "Péan", matches too much), one change
-/// allowed up to five sounds, two beyond.
+/// allowed up to five sounds, two beyond. Digits have no sound here: names
+/// that differ in them ("drill", "drill 2 5") are not alike by it.
 fn sound_similarity(a: &str, b: &str) -> f64 {
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    if digits(a) != digits(b) {
+        return 0.0;
+    }
     let (ka, kb) = (phonetic(a), phonetic(b));
     if ka.len().min(kb.len()) < 3 {
         return 0.0;
@@ -232,7 +323,8 @@ fn sound_similarity(a: &str, b: &str) -> f64 {
 
 /// How well what was said (normalised) fits a name (normalised): 1 for the
 /// same words; otherwise the best of the spelling, the sound, and the sound
-/// of a distinctive word of the name ("Metzenbaum" for "Metzenbaum scissors").
+/// of a distinctive word of the name ("Metzenbaum" for "Metzenbaum scissors"),
+/// or some of its words in order (`shortened`).
 pub fn similarity(said: &str, name: &str) -> f64 {
     if said.is_empty() || name.is_empty() {
         return 0.0;
@@ -240,11 +332,15 @@ pub fn similarity(said: &str, name: &str) -> f64 {
     if said == name {
         return 1.0;
     }
-    let mut best = text_similarity(said, name).max(sound_similarity(said, name));
+    let mut best = text_similarity(said, name).max(sound_similarity(said, name)).max(shortened(said, name));
     let name_words: Vec<&str> = name.split_whitespace().collect();
     if name_words.len() > 1 && !said.contains(' ') && said.len() >= 4 {
         for word in name_words.iter().filter(|w| w.len() >= 4) {
-            let part = if *word == said { 0.9 } else { (text_similarity(said, word) - 0.08).max(sound_similarity(said, word) - 0.04) };
+            // One word of a longer name must sound the same, or nearly so when
+            // it is long: "Dribbit" (a drill bit) is no "Round-tipped flat retractor".
+            let (ks, kw) = (phonetic(said), phonetic(word));
+            let sound = if ks == kw || ks.len().min(kw.len()) >= 5 { sound_similarity(said, word) - 0.04 } else { 0.0 };
+            let part = if *word == said { 0.9 } else { (text_similarity(said, word) - 0.08).max(sound) };
             best = best.max(part);
         }
     }
@@ -307,6 +403,44 @@ mod tests {
         ] {
             assert_eq!(r.resolve(said).map(|m| m.id), Some(want.to_string()), "{said}");
         }
+    }
+
+    /// The names of a real kit (tests/fake_trays/kit.json), said shorter, in
+    /// another order, or as Whisper misheard them (tests/voice).
+    #[test]
+    fn long_names_are_found_by_some_of_their_words() {
+        let kit: Value = serde_json::from_str(include_str!("../../tests/fake_trays/kit.json")).unwrap();
+        let instruments = kit["instruments"].as_array().unwrap().iter();
+        let instruments = instruments.map(|i| Instrument {
+            id: i["id"].as_str().unwrap().into(),
+            canonical_name: i["name"].as_str().unwrap().into(),
+            aliases: vec![],
+        });
+        let r = Registry { instruments: instruments.collect(), active_kit: String::new() };
+        for (said, want) in [
+            ("saw blade", "saw_blade"),
+            ("drill bit two point five", "drill_2_5"),
+            ("the 2.5mm drill bit", "drill_2_5"),
+            ("two point five millimetre drill bit", "drill_2_5"),
+            ("plain shaing drill bit", "drill_plain"),
+            ("Alice forceps", "allis"),
+            ("trocar", "trocar"),
+            ("curved retractor", "curved_retractor"),
+            ("forked glenite retractor", "glenoid_forked"),
+            ("Fort-Klenaid retractor", "glenoid_forked"),
+            ("round tipped retractor", "round_retractor"),
+            ("self retaining blade", "retractor_blade"),
+            ("retractor blade", "retractor_blade"),
+        ] {
+            assert_eq!(r.resolve(said).map(|m| m.id), Some(want.to_string()), "{said}");
+        }
+        // Two drills, six retractors, tools of another kit: never a guess.
+        for said in ["drill bit", "Dribbit", "drill", "retractor", "flat blade", "Kocher clamp", "clamp forceps", "Metzenbaum", "blue pen"] {
+            assert_eq!(r.resolve(said), None, "{said}");
+        }
+        let sentence = r.sentence(700).unwrap();
+        assert!(sentence.starts_with("Track the Stryker saw blade 6113-127-90, the Drill bit 2.5 mm quick coupling, the "), "{sentence}");
+        assert!(r.sentence(80).unwrap().len() <= 80 && Registry::default().sentence(700).is_none());
     }
 
     #[test]
