@@ -34,8 +34,9 @@ object-detection/runs/
 object-detection/weights/
 object-detection/.pytest_cache/
 
-# Instrument photos and fake tray videos stay out of the repository
+# The original instrument photos stay out of the repository; the fake trays made from them are in tests/fake_trays/trays/
 tests/fake_trays/*.jpg
 tests/fake_trays/*.mp4
 tests/fake_trays/out/
+tests/fake_trays/trays/run*/
 tests/fake_trays/photos/

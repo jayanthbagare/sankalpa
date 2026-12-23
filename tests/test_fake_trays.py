@@ -132,6 +132,9 @@ class Marking(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("ALL WAS WELL", why)
         self.assertFalse(r.verdict({**back, "pile": True}, reply())[0])
+        # A swab left amber is no instrument; an instrument left amber is.
+        self.assertTrue(r.verdict(back, reply(unverified=1), 0)[0])
+        self.assertFalse(r.verdict(back, reply(missing={"a": 1}, unverified=1), 0)[0])
 
 
 if __name__ == "__main__":

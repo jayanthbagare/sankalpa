@@ -4,10 +4,11 @@ Videos of instrument trays before an operation (clean, laid out) and after it (b
 single instruments, for testing Sankalpa's tray count without an operating theatre. What lies on each tray is known, so
 a count can be marked right or wrong.
 
-**The photos, videos and results are not in git.** The repository is public, and the instruments carry names and
-engravings. Keep them outside the repository.
+One set is here, in `trays/` (15 MB, seed 4). **The original photos are not in git**: the repository is public, and some
+instruments are engraved with a person's name. `erase` in `kit.json` wipes that name before anything is drawn. Look at
+a new photo for names before adding what is made from it.
 
-## Make the videos
+## Make more videos
 
 Needs `numpy`, OpenCV and the `ffmpeg` program. Put the photos that `kit.json` names into one folder, then:
 
@@ -37,14 +38,28 @@ enrolling it.
 With the tracker's virtualenv (`.venv-track`, see the main README):
 
 ```bash
-.venv-track/bin/python tests/fake_trays/run_counts.py --trays ~/fake-trays
-.venv-track/bin/python tests/fake_trays/run_counts.py --trays ~/fake-trays --run ~/try-1280 --size 1280 --confidence 0.05
+.venv-track/bin/python tests/fake_trays/run_counts.py --trays tests/fake_trays/trays --run ~/count-1
+.venv-track/bin/python tests/fake_trays/run_counts.py --trays ~/fake-trays-2 --run ~/count-2 --taught ~/count-1   # taught already
 ```
 
-It teaches the kit, takes the pre-op and post-op counts with Sankalpa's own code, and compares them with the truth.
-Results go to `~/fake-trays/run/results.json`. The computer's real instrument library and count sessions are not touched.
+It teaches the kit, takes the pre-op and post-op counts with Sankalpa's own code, names the amber boxes that lie on an
+instrument as staff would, and compares the count with the truth, both at once and after that naming.
+Results go to `results.json` in the `--run` folder, with the marked tray pictures in `counts/`. The computer's real instrument library and count sessions are not touched.
 `--no-verifier` skips the look-alike check and its download; nothing can then be verified, so no count can be locked,
 and only the detector is marked.
+
+### What it gave (23 December 2026)
+
+| | Before `src/closer.py` | With it, on `trays/` |
+| :--- | :--- | :--- |
+| Instruments found | 2 of 195 | 192 of 195 |
+| Given another instrument's name with confidence | 0 | 0 |
+| Amber boxes staff had to name | nothing to name | 15, over 14 counts |
+| Scenarios right after that | 0 of 7 | 7 of 7 |
+
+The "before" column was measured on an earlier set laid by the same program. The fixes were tuned on seeds 1 to 3;
+`trays/` (seed 4) was made after the last fix. The three missed boxes: a 2.5 mm drill outlined only in part, and two
+instruments in the pile, which was flagged.
 
 ## Add an instrument or a scenario
 

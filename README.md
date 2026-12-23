@@ -195,8 +195,9 @@ Manual input tests, without a model: `tests/01-pointer-move.sh` (logs in `state/
 
 **Tray counts, pre-op and post-op.** "Sankalpa, lock pre-op count", "verify post-op count" and "recount" (or
 `sankalpa count --phase pre|post|--recount`) take a stabilised snapshot of the active kit: refused while a hand is in
-the tray ("Hands detected — clear tray to count"); fresh detections gathered over `tracker_count_window_s` (1.5–2 s);
-every item checked by the Tier-B verifier; each mask's area and solidity compared with the instrument's enrolled
+the tray ("Hands detected — clear tray to count"); watched over `tracker_count_window_s` (1.5–2 s), then its last picture
+looked at again, larger and with a lower bar than the live boxes (`src/closer.py`); every outline checked by the Tier-B
+verifier, which settles which of them are the tools; each mask's area and solidity compared with the instrument's enrolled
 single-tool shape, so a pile gets a red "OVERLAPPING TOOLS — PLEASE SEPARATE" box and blocks confirmation until it is
 separated or overridden (`--override-overlap`, recorded). A session is one JSON file in `state/counts/<id>.json` (status
 `OPEN` → `PRE_LOCKED` → `DISCREPANCY`/`RECONCILED`: the pre-op tray picture, counts, boxes and a thumbnail of every

@@ -1,0 +1,359 @@
+{
+ "id": "01_all_back",
+ "about": "Everything comes back, bloodied.",
+ "kit": "fake_shoulder_tray",
+ "seed": 4,
+ "px_per_mm": 3.2,
+ "boxes_drift_px": 3.0,
+ "expected": {
+  "missing": {},
+  "extra": {},
+  "pile": false
+ },
+ "pre": {
+  "total": 14,
+  "counts": {
+   "allis": 2,
+   "curved_retractor": 1,
+   "double_retractor": 1,
+   "drill_2_5": 1,
+   "drill_plain": 1,
+   "glenoid_forked": 1,
+   "long_clamp": 1,
+   "retractor_blade": 2,
+   "round_retractor": 1,
+   "saw_blade": 1,
+   "sonnabend": 1,
+   "trocar": 1
+  },
+  "items": [
+   {
+    "id": "saw_blade",
+    "name": "Stryker saw blade 6113-127-90",
+    "box": [
+     361,
+     67,
+     63,
+     390
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "drill_2_5",
+    "name": "Drill bit 2.5 mm, quick coupling",
+    "box": [
+     1501,
+     72,
+     36,
+     718
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "drill_plain",
+    "name": "Drill bit, plain shank",
+    "box": [
+     1538,
+     56,
+     30,
+     574
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "allis",
+    "name": "Allis tissue forceps",
+    "box": [
+     511,
+     511,
+     221,
+     497
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "allis",
+    "name": "Allis tissue forceps",
+    "box": [
+     1424,
+     471,
+     90,
+     495
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "long_clamp",
+    "name": "Long clamp",
+    "box": [
+     362,
+     127,
+     231,
+     639
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "trocar",
+    "name": "Trocar with loop handle",
+    "box": [
+     979,
+     474,
+     141,
+     540
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "double_retractor",
+    "name": "Double-ended retractor",
+    "box": [
+     1060,
+     72,
+     168,
+     506
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "curved_retractor",
+    "name": "Curved blade retractor",
+    "box": [
+     853,
+     277,
+     139,
+     705
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "sonnabend",
+    "name": "Sonnabend retractor",
+    "box": [
+     689,
+     83,
+     145,
+     738
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "glenoid_forked",
+    "name": "Thin glenoid retractor, forked",
+    "box": [
+     1340,
+     85,
+     87,
+     749
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "round_retractor",
+    "name": "Round-tipped flat retractor",
+    "box": [
+     1246,
+     248,
+     70,
+     750
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "retractor_blade",
+    "name": "Self-retaining retractor blade",
+    "box": [
+     748,
+     324,
+     92,
+     239
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "retractor_blade",
+    "name": "Self-retaining retractor blade",
+    "box": [
+     524,
+     75,
+     91,
+     239
+    ],
+    "in_pile": false
+   }
+  ]
+ },
+ "post": {
+  "total": 14,
+  "counts": {
+   "allis": 2,
+   "curved_retractor": 1,
+   "double_retractor": 1,
+   "drill_2_5": 1,
+   "drill_plain": 1,
+   "glenoid_forked": 1,
+   "long_clamp": 1,
+   "retractor_blade": 2,
+   "round_retractor": 1,
+   "saw_blade": 1,
+   "sonnabend": 1,
+   "trocar": 1
+  },
+  "items": [
+   {
+    "id": "saw_blade",
+    "name": "Stryker saw blade 6113-127-90",
+    "box": [
+     1100,
+     105,
+     109,
+     388
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "drill_2_5",
+    "name": "Drill bit 2.5 mm, quick coupling",
+    "box": [
+     1396,
+     261,
+     120,
+     710
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "drill_plain",
+    "name": "Drill bit, plain shank",
+    "box": [
+     1513,
+     77,
+     133,
+     562
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "allis",
+    "name": "Allis tissue forceps",
+    "box": [
+     472,
+     58,
+     220,
+     499
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "allis",
+    "name": "Allis tissue forceps",
+    "box": [
+     279,
+     523,
+     91,
+     494
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "long_clamp",
+    "name": "Long clamp",
+    "box": [
+     338,
+     328,
+     341,
+     622
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "trocar",
+    "name": "Trocar with loop handle",
+    "box": [
+     948,
+     161,
+     138,
+     542
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "double_retractor",
+    "name": "Double-ended retractor",
+    "box": [
+     929,
+     533,
+     291,
+     485
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "curved_retractor",
+    "name": "Curved blade retractor",
+    "box": [
+     815,
+     113,
+     172,
+     707
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "sonnabend",
+    "name": "Sonnabend retractor",
+    "box": [
+     668,
+     211,
+     194,
+     740
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "glenoid_forked",
+    "name": "Thin glenoid retractor, forked",
+    "box": [
+     1310,
+     245,
+     158,
+     742
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "round_retractor",
+    "name": "Round-tipped flat retractor",
+    "box": [
+     1212,
+     220,
+     141,
+     745
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "retractor_blade",
+    "name": "Self-retaining retractor blade",
+    "box": [
+     396,
+     110,
+     137,
+     227
+    ],
+    "in_pile": false
+   },
+   {
+    "id": "retractor_blade",
+    "name": "Self-retaining retractor blade",
+    "box": [
+     286,
+     59,
+     93,
+     239
+    ],
+    "in_pile": false
+   }
+  ]
+ }
+}

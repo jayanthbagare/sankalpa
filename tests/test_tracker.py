@@ -739,7 +739,7 @@ class Overlap(unittest.TestCase):
 
     def test_two_tools_side_by_side_in_one_mask_is_a_pile(self):
         reason = cs.overlap_suspected(cs.shape_of(outline(85, 250)), self.norm)
-        self.assertIn("2.1x the area of one", reason)
+        self.assertIn("2.0x the area of one", reason)  # of the largest view of one
 
     def test_two_crossed_tools_is_a_pile(self):
         # An X of two 40 x 250 bars: less solid than one, about 1.7x its area.
@@ -752,9 +752,144 @@ class Overlap(unittest.TestCase):
         small = {"area": 12000.0, "solidity": 0.45}
         self.assertIn("solid", cs.overlap_suspected(small, {"area": 10000.0, "solidity": 0.9}))
 
+    def test_a_tool_taught_flat_and_on_its_side_is_not_a_pile_when_flat(self):
+        norm = cs.shape_norm([{"area": 27000.0, "solidity": 0.43, "length": 495.0}, {"area": 15000.0, "solidity": 0.56, "length": 494.0},
+                              {"area": 15500.0, "solidity": 0.57, "length": 496.0}])
+        self.assertEqual((norm["area"], norm["area_max"], norm["length"]), (15500.0, 27000.0, [494.0, 496.0]))
+        self.assertIsNone(cs.overlap_suspected({"area": 28000.0, "solidity": 0.4}, norm))
+        self.assertIsNotNone(cs.overlap_suspected({"area": 54000.0, "solidity": 0.4}, norm))
+
     def test_no_norm_no_guess(self):
         self.assertIsNone(cs.overlap_suspected(cs.shape_of(outline(400, 400)), None))
         self.assertIsNone(cs.overlap_suspected(None, self.norm))
+
+
+@needs_cv
+class CloseLook(unittest.TestCase):
+    """src/closer.py: one outline for each tool, out of the many a low bar gives."""
+
+    NORMS = {
+        "clamp": {"area": 8000.0, "area_min": 7800.0, "area_max": 8200.0, "length": [400.0, 402.0]},
+        "saw": {"area": 6000.0, "area_min": 5900.0, "area_max": 6100.0, "length": [200.0, 202.0]},
+        "drill_long": {"area": 3000.0, "area_min": 2900.0, "area_max": 3100.0, "length": [300.0, 302.0]},
+        "drill_short": {"area": 2400.0, "area_min": 2300.0, "area_max": 2500.0, "length": [240.0, 242.0]},
+    }
+
+    def look(self, rects, score=0.5, **scores):
+        """An outline made of rectangles (x, y, w, h), judged with these look-alike scores."""
+        import closer
+
+        mask = np.zeros((600, 800), bool)
+        for x, y, w, h in rects:
+            mask[y:y + h, x:x + w] = True
+        k = closer.looks_from("tool", None, score, mask)[0]
+        k.scores = sorted(((i, scores.get(i, 0.1)) for i in self.NORMS), key=lambda s: -s[1])
+        k.verdict = ins.verdict(k.scores)
+        return k
+
+    def choose(self, *looks, **kw):
+        import closer
+
+        return closer.choose(list(looks), self.NORMS, 0.6, 0.04, **kw)
+
+    def names(self, chosen):
+        return sorted(k.verdict["instrument_id"] or "?" for k in chosen)
+
+    def others(self):
+        """Three tools nobody could mistake: they give the tray its scale."""
+        return [self.look([(20 + 60 * i, 20, 30, 200)], saw=0.95) for i in range(3)]
+
+    def test_the_whole_tool_stands_not_its_part(self):
+        whole = self.look([(400, 50, 20, 400)], clamp=0.75)
+        part = self.look([(400, 50, 20, 180)], score=0.9, clamp=0.8)
+        (kept,) = self.choose(part, whole)
+        self.assertEqual(kept.box, whole.box)
+
+    def test_two_tools_taken_for_one_give_way_to_the_two(self):
+        a, b = self.look([(300, 50, 10, 300)], drill_long=0.85), self.look([(320, 50, 10, 300)], drill_long=0.85)
+        both = self.look([(300, 50, 10, 300), (320, 50, 10, 300)], score=0.9, drill_long=0.7)
+        self.assertEqual(self.names(self.choose(both, a, b)), ["drill_long", "drill_long"])
+
+    def test_pieces_of_a_mask_are_looked_at_on_their_own(self):
+        import closer
+
+        mask = np.zeros((600, 800), bool)
+        mask[50:350, 300:310] = mask[50:350, 340:350] = True
+        mask[500:503, 700:703] = True  # a speck
+        whole, a, b = closer.looks_from("tool", None, 0.5, mask)
+        self.assertEqual((whole.box, a.box[2:], b.box[2:]), ((300.0, 50.0, 50.0, 300.0), (10.0, 300.0), (10.0, 300.0)))
+
+    def test_a_tool_lying_within_anothers_outline_is_counted(self):
+        clamp = self.look([(300, 50, 20, 400)], clamp=0.9)
+        inner = self.look([(300, 50, 30, 200)], saw=0.95)
+        self.assertEqual(self.names(self.choose(clamp, inner, *self.others())), ["clamp", "saw", "saw", "saw", "saw"])
+        # A part of the clamp that only looks a little like a saw is not.
+        inner = self.look([(300, 50, 30, 200)], saw=0.7)
+        self.assertEqual(self.names(self.choose(clamp, inner, *self.others())), ["clamp", "saw", "saw", "saw"])
+
+    def test_what_nothing_explains_stays_for_a_person(self):
+        unknown = self.look([(500, 300, 90, 90)], score=0.2)
+        (kept,) = self.choose(unknown)
+        self.assertEqual(kept.verdict["status"], "UNVERIFIED")
+        # One Tier B had no time for, too.
+        unknown.verdict, unknown.scores = {}, []
+        self.assertEqual(len(self.choose(unknown)), 1)
+
+    def test_a_faint_outline_counts_only_as_a_whole_tool(self):
+        self.assertEqual(self.choose(self.look([(500, 300, 90, 90)], score=0.012)), [])
+        self.assertEqual(self.names(self.choose(self.look([(500, 20, 10, 300)], score=0.012, drill_long=0.9))), ["drill_long"])
+
+    def test_length_settles_two_look_alike_drills(self):
+        drill = self.look([(500, 20, 10, 240)], drill_long=0.89, drill_short=0.90)
+        self.assertEqual(drill.verdict["status"], "UNVERIFIED")
+        self.assertIn("drill_short", self.names(self.choose(drill, *self.others())))
+        # With nothing to tell the tray's scale from, length proves nothing.
+        drill = self.look([(500, 20, 10, 240)], drill_long=0.89, drill_short=0.90)
+        self.assertEqual(self.names(self.choose(drill)), ["?"])
+
+    def test_size_never_overrules_the_look(self):
+        # It looks like the long drill and is as long as the short one: a person decides.
+        drill = self.look([(500, 20, 10, 240)], drill_long=0.85, drill_short=0.80)
+        kept = [k for k in self.choose(drill, *self.others()) if k.box[0] == 500][0]
+        self.assertEqual((kept.verdict["status"], kept.verdict["best_guess"]), ("UNVERIFIED", "drill_short"))
+        self.assertIn("size", kept.verdict["reason"])
+
+    def test_a_sure_look_of_the_wrong_size_is_not_verified(self):
+        half = self.look([(500, 20, 20, 200)], clamp=0.95)
+        kept = [k for k in self.choose(half, *self.others()) if k.box[0] == 500][0]
+        self.assertEqual(kept.verdict["status"], "UNVERIFIED")
+
+    def test_an_outline_with_something_else_in_it_is_not_verified(self):
+        self.NORMS["clamp"]["solidity_min"] = 0.95
+        self.addCleanup(self.NORMS["clamp"].pop, "solidity_min")
+        ragged = self.look([(500, 20, 18, 400), (560, 20, 10, 80)], clamp=0.95)
+        kept = [k for k in self.choose(ragged, *self.others()) if k.box[0] == 500][0]
+        self.assertEqual((kept.verdict["status"], kept.verdict["reason"]), ("UNVERIFIED", "its outline is not clean"))
+
+    def test_tools_across_each_other_are_a_heap(self):
+        import closer
+
+        over = self.look([(300, 200, 300, 16)], clamp=0.4)  # lies across the next one, and cuts it in two
+        upper, lower = self.look([(400, 60, 60, 138)], saw=0.4), self.look([(400, 218, 60, 138)], saw=0.4)
+        apart = self.look([(700, 60, 30, 200)], saw=0.95)
+        self.assertEqual(closer.heap([over, upper, lower, apart]), {0, 1, 2})
+        # Two that only lie close, one of them bloodied beyond naming, are not.
+        self.assertEqual(closer.heap([self.look([(300, 50, 30, 200)], saw=0.95), self.look([(332, 50, 30, 200)], saw=0.4)]), set())
+
+    def test_a_camera_hung_higher_than_at_enrolment(self):
+        # Everything at 0.8 of its taught size: still what it is.
+        small = [self.look([(20 + 60 * i, 20, 24, 160)], saw=0.95) for i in range(3)]
+        drill = self.look([(500, 20, 8, 192)], drill_long=0.89, drill_short=0.90)
+        self.assertEqual(self.names(self.choose(drill, *small)), ["drill_short", "saw", "saw", "saw"])
+
+    def test_one_thing_on_the_mat(self):
+        import closer
+
+        whole, part = self.look([(300, 50, 20, 400)], score=0.05), self.look([(300, 50, 20, 100)], score=0.06)
+        look, things = closer.only_one([part, whole])
+        self.assertEqual((look.box, things), (whole.box, 1))
+        self.assertEqual(closer.only_one([whole, self.look([(600, 50, 20, 400)], score=0.05)])[1], 2)
+        self.assertEqual(closer.only_one([]), (None, 0))
 
 
 class LastSeenCallout(unittest.TestCase):
@@ -1217,6 +1352,22 @@ class Safety(unittest.TestCase):
         there, running = list(range(10)), threading.Event()
         running.set()
 
+        def look_closer(picture):
+            """The close look finds each tool, and also a part of each."""
+            import closer
+
+            looks = []
+            for i in list(there):
+                mask = np.zeros((480, 1280), bool)
+                mask[100:400, 20 + i * 120:60 + i * 120] = True
+                looks += closer.looks_from("tool", kocher, 0.5, mask)
+                mask[200:] = False
+                looks += closer.looks_from("tool", kocher, 0.6, mask)
+            return looks, hands_seen[0]
+
+        hands_seen = [0]
+        tr.look_closer = look_closer
+
         def loop():
             while running.is_set():
                 found = []
@@ -1234,6 +1385,9 @@ class Safety(unittest.TestCase):
         try:
             time.sleep(1.8)
             self.assertFalse(tr.count_phase({"phase": "pre", "manual": "ten"})["ok"])
+            hands_seen[0] = 1  # a hand only the close look sees: no count
+            self.assertEqual(tr.count_phase({"phase": "pre"}).get("gate"), "hands")
+            hands_seen[0] = 0
             short = tr.count_phase({"phase": "pre", "manual": 10})
             self.assertEqual((short["total"], len(short["blockers"])), (10, 1))  # the kit list says 11
             self.assertIn("expected counts", short["blockers"][0])

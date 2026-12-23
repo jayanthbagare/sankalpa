@@ -294,7 +294,10 @@ def shape_of(points) -> dict | None:
 
 
 def shape_norm(shapes: list[dict | None]) -> dict | None:
-    """One instrument's single-tool norm from its enrolment views: the median area and solidity."""
+    """One instrument's single-tool norm from its enrolment views: the median
+    area and solidity, and what its views ranged over. A tool lies on its side
+    in some views and flat in others, so the largest single view, not the
+    middle one, is what a pile must exceed; `length` is [shortest, longest]."""
     good = [s for s in shapes if s]
     if not good:
         return None
@@ -304,8 +307,13 @@ def shape_norm(shapes: list[dict | None]) -> dict | None:
         n = len(v)
         return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
-    return {"area": round(median([s["area"] for s in good]), 1), "solidity": round(median([s["solidity"] for s in good]), 4),
-            "samples": len(good)}
+    norm = {"area": round(median([s["area"] for s in good]), 1), "solidity": round(median([s["solidity"] for s in good]), 4),
+            "samples": len(good), "area_min": min(s["area"] for s in good), "area_max": max(s["area"] for s in good),
+            "solidity_min": min(s["solidity"] for s in good)}
+    lengths = [s["length"] for s in good if s.get("length")]
+    if lengths:
+        norm["length"] = [min(lengths), max(lengths)]
+    return norm
 
 
 def overlap_suspected(shape: dict | None, norm: dict | None, area_ratio: float = 1.6, solidity_drop: float = 0.2) -> str | None:
@@ -315,11 +323,12 @@ def overlap_suspected(shape: dict | None, norm: dict | None, area_ratio: float =
     No norm (enrolled before norms were kept): no verdict, never a guess."""
     if not shape or not norm or not norm.get("area"):
         return None
-    ratio = shape["area"] / norm["area"]
+    ratio = shape["area"] / (norm.get("area_max") or norm["area"])
+    solidity = norm.get("solidity_min") or norm["solidity"]
     if ratio >= area_ratio:
         return f"{ratio:.1f}x the area of one"
-    if shape["solidity"] < norm["solidity"] - solidity_drop and ratio >= 1.15:
-        return f"outline {shape['solidity']:.2f} solid vs {norm['solidity']:.2f} for one, {ratio:.1f}x the area"
+    if shape["solidity"] < solidity - solidity_drop and ratio >= 1.15:
+        return f"outline {shape['solidity']:.2f} solid vs {solidity:.2f} for one, {ratio:.1f}x the area"
     return None
 
 
